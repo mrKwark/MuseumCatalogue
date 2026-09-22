@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Exhibition } from "../models/Exhibition";
 import { MuseumStorageService } from "../services/MuseumStorageService";
 import { ValidationService } from "../services/ValidationService";
+import { useAuth } from "../lib/auth";
 
 export const Route = createFileRoute("/exhibitions")({
   head: () => ({ meta: [{ title: "Exhibitions — Museum Catalogue" }] }),
@@ -22,13 +23,14 @@ type FormState = {
 const empty: FormState = { id: "", name: "", startDate: "", endDate: "", hall: "", curator: "", description: "" };
 
 function ExhibitionsPage() {
+  const user = useAuth();
   const [items, setItems] = useState<Exhibition[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<FormState>(empty);
   const [editing, setEditing] = useState<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
 
-  useEffect(() => { setItems(MuseumStorageService.getExhibitions()); }, []);
+  useEffect(() => { void MuseumStorageService.getExhibitions().then(setItems).catch((error) => setErrors([error.message])); }, []);
 
   function openAdd() { setForm(empty); setEditing(null); setErrors([]); setShowForm(true); }
   function openEdit(e: Exhibition) {
@@ -38,22 +40,24 @@ function ExhibitionsPage() {
     });
     setEditing(e.id); setErrors([]); setShowForm(true);
   }
-  function save() {
+  async function save() {
     const errs = ValidationService.validateExhibition(form);
     if (errs.length) { setErrors(errs); return; }
     const ex = new Exhibition(
       editing ?? MuseumStorageService.generateId("ex"),
       form.name, form.startDate, form.endDate, form.hall, form.curator, form.description,
     );
-    if (editing) MuseumStorageService.updateExhibition(ex);
-    else MuseumStorageService.addExhibition(ex);
-    setItems(MuseumStorageService.getExhibitions());
-    setShowForm(false);
+    try {
+      if (editing) await MuseumStorageService.updateExhibition(ex);
+      else await MuseumStorageService.addExhibition(ex);
+      setItems(await MuseumStorageService.getExhibitions());
+      setShowForm(false);
+    } catch (error) { setErrors([(error as Error).message]); }
   }
-  function remove(id: string) {
+  async function remove(id: string) {
     if (!window.confirm("Delete this exhibition? This cannot be undone.")) return;
-    MuseumStorageService.deleteExhibition(id);
-    setItems(MuseumStorageService.getExhibitions());
+    try { await MuseumStorageService.deleteExhibition(id); setItems(await MuseumStorageService.getExhibitions()); }
+    catch (error) { setErrors([(error as Error).message]); }
   }
 
   return (
@@ -104,7 +108,7 @@ function ExhibitionsPage() {
               {e.description && <p className="text-xs text-muted-foreground">{e.description}</p>}
               <div className="flex gap-2 pt-2">
                 <button onClick={() => openEdit(e)} className="px-3 py-1 rounded border border-input text-xs">Edit</button>
-                <button onClick={() => remove(e.id)} className="px-3 py-1 rounded bg-destructive text-destructive-foreground text-xs">Delete</button>
+                {user.role === "senior_curator" && <button onClick={() => remove(e.id)} className="px-3 py-1 rounded bg-destructive text-destructive-foreground text-xs">Delete</button>}
               </div>
             </article>
           ))}

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Artist } from "../models/Artist";
 import { MuseumStorageService } from "../services/MuseumStorageService";
 import { ValidationService } from "../services/ValidationService";
+import { useAuth } from "../lib/auth";
 
 export const Route = createFileRoute("/artists")({
   head: () => ({ meta: [{ title: "Artists — Museum Catalogue" }] }),
@@ -21,13 +22,14 @@ type FormState = {
 const empty: FormState = { id: "", fullName: "", country: "", birthYear: "", artStyle: "", biography: "" };
 
 function ArtistsPage() {
+  const user = useAuth();
   const [items, setItems] = useState<Artist[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<FormState>(empty);
   const [editing, setEditing] = useState<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
 
-  useEffect(() => { setItems(MuseumStorageService.getArtists()); }, []);
+  useEffect(() => { void MuseumStorageService.getArtists().then(setItems).catch((error) => setErrors([error.message])); }, []);
 
   function openAdd() { setForm(empty); setEditing(null); setErrors([]); setShowForm(true); }
   function openEdit(a: Artist) {
@@ -37,22 +39,24 @@ function ArtistsPage() {
     });
     setEditing(a.id); setErrors([]); setShowForm(true);
   }
-  function save() {
+  async function save() {
     const errs = ValidationService.validateArtist(form);
     if (errs.length) { setErrors(errs); return; }
     const artist = new Artist(
       editing ?? MuseumStorageService.generateId("ar"),
       form.fullName, form.country, Number(form.birthYear), form.artStyle, form.biography,
     );
-    if (editing) MuseumStorageService.updateArtist(artist);
-    else MuseumStorageService.addArtist(artist);
-    setItems(MuseumStorageService.getArtists());
-    setShowForm(false);
+    try {
+      if (editing) await MuseumStorageService.updateArtist(artist);
+      else await MuseumStorageService.addArtist(artist);
+      setItems(await MuseumStorageService.getArtists());
+      setShowForm(false);
+    } catch (error) { setErrors([(error as Error).message]); }
   }
-  function remove(id: string) {
+  async function remove(id: string) {
     if (!window.confirm("Delete this artist? This cannot be undone.")) return;
-    MuseumStorageService.deleteArtist(id);
-    setItems(MuseumStorageService.getArtists());
+    try { await MuseumStorageService.deleteArtist(id); setItems(await MuseumStorageService.getArtists()); }
+    catch (error) { setErrors([(error as Error).message]); }
   }
 
   return (
@@ -113,7 +117,7 @@ function ArtistsPage() {
                   <td className="px-4 py-2">{a.artStyle}</td>
                   <td className="px-4 py-2 text-right space-x-2">
                     <button onClick={() => openEdit(a)} className="px-3 py-1 rounded border border-input text-xs">Edit</button>
-                    <button onClick={() => remove(a.id)} className="px-3 py-1 rounded bg-destructive text-destructive-foreground text-xs">Delete</button>
+                    {user.role === "senior_curator" && <button onClick={() => remove(a.id)} className="px-3 py-1 rounded bg-destructive text-destructive-foreground text-xs">Delete</button>}
                   </td>
                 </tr>
               ))}

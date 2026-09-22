@@ -7,7 +7,9 @@ import {
   HeadContent,
   Scripts,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { AuthService, type AuthUser } from "../services/MuseumStorageService";
+import { AuthContext } from "../lib/auth";
 
 import appCss from "../styles.css?url";
 
@@ -108,7 +110,7 @@ const navItems = [
   { to: "/about", label: "About Project" },
 ] as const;
 
-function Sidebar() {
+function Sidebar({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
   return (
     <aside className="w-full md:w-64 md:min-h-screen bg-sidebar text-sidebar-foreground border-b md:border-b-0 md:border-r border-sidebar-border">
       <div className="p-6">
@@ -128,20 +130,77 @@ function Sidebar() {
           </Link>
         ))}
       </nav>
+      <div className="mx-3 mb-6 border-t border-sidebar-border pt-4">
+        <p className="px-3 text-sm font-medium">{user.name}</p>
+        <p className="px-3 text-xs text-muted-foreground truncate">{user.email}</p>
+        <p className="px-3 mt-1 text-xs text-muted-foreground">{user.role === "senior_curator" ? "Senior curator" : "Curator"}</p>
+        <button onClick={onLogout} className="mt-3 w-full rounded-md border border-sidebar-border px-3 py-2 text-left text-sm hover:bg-sidebar-accent">Sign out</button>
+      </div>
     </aside>
   );
 }
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [checking, setChecking] = useState(true);
+  useEffect(() => { void AuthService.me().then(setUser).catch(() => setUser(null)).finally(() => setChecking(false)); }, []);
+
+  if (checking) return <div className="flex min-h-screen items-center justify-center text-muted-foreground">Loading…</div>;
+  if (!user) return <AuthScreen onAuthenticated={setUser} />;
+
+  async function logout() { await AuthService.logout(); setUser(null); queryClient.clear(); }
   return (
     <QueryClientProvider client={queryClient}>
-      <div className="flex flex-col md:flex-row min-h-screen w-full bg-background">
-        <Sidebar />
-        <main className="flex-1 p-6 md:p-10 max-w-6xl mx-auto w-full">
-          <Outlet />
-        </main>
-      </div>
+      <AuthContext.Provider value={user}>
+        <div className="flex flex-col md:flex-row min-h-screen w-full bg-background">
+          <Sidebar user={user} onLogout={() => void logout()} />
+          <main className="flex-1 p-6 md:p-10 max-w-6xl mx-auto w-full">
+            <Outlet />
+          </main>
+        </div>
+      </AuthContext.Provider>
     </QueryClientProvider>
   );
+}
+
+function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUser) => void }) {
+  const [registering, setRegistering] = useState(false);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault(); setError(""); setBusy(true);
+    try { onAuthenticated(registering ? await AuthService.register(name, email, password) : await AuthService.login(email, password)); }
+    catch (reason) { setError((reason as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <main className="min-h-screen bg-background px-4 py-12 flex items-center justify-center">
+      <section className="w-full max-w-md rounded-xl border border-border bg-card p-8 shadow-sm">
+        <h1 className="text-2xl font-bold">Museum Catalogue</h1>
+        <p className="mt-2 text-sm text-muted-foreground">{registering ? "Create a curator account." : "Sign in to manage the shared collection."}</p>
+        <div className="mt-6 grid grid-cols-2 rounded-lg bg-muted p-1">
+          <button type="button" onClick={() => { setRegistering(false); setError(""); }} className={`rounded-md px-3 py-2 text-sm ${!registering ? "bg-background shadow-sm" : ""}`}>Sign in</button>
+          <button type="button" onClick={() => { setRegistering(true); setError(""); }} className={`rounded-md px-3 py-2 text-sm ${registering ? "bg-background shadow-sm" : ""}`}>Register</button>
+        </div>
+        <form onSubmit={submit} className="mt-6 space-y-4">
+          {registering && <AuthField label="Name" value={name} onChange={setName} autoComplete="name" />}
+          <AuthField label="Email" value={email} onChange={setEmail} type="email" autoComplete="email" />
+          <AuthField label="Password" value={password} onChange={setPassword} type="password" autoComplete={registering ? "new-password" : "current-password"} />
+          {registering && <p className="text-xs text-muted-foreground">Use at least 8 characters.</p>}
+          {error && <p className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
+          <button disabled={busy} className="w-full rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-60">{busy ? "Please wait…" : registering ? "Create account" : "Sign in"}</button>
+        </form>
+      </section>
+    </main>
+  );
+}
+
+function AuthField({ label, value, onChange, type = "text", autoComplete }: { label: string; value: string; onChange: (value: string) => void; type?: string; autoComplete: string }) {
+  return <label className="block text-sm font-medium">{label}<input required type={type} value={value} onChange={(event) => onChange(event.target.value)} autoComplete={autoComplete} className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 font-normal" /></label>;
 }

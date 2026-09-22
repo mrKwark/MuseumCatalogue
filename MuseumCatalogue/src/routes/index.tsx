@@ -2,6 +2,9 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { MuseumStorageService } from "../services/MuseumStorageService";
 import type { BaseMuseumItem } from "../models/BaseMuseumItem";
+import type { Artwork } from "../models/Artwork";
+import type { Artist } from "../models/Artist";
+import type { Exhibition } from "../models/Exhibition";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -14,14 +17,13 @@ export const Route = createFileRoute("/")({
 });
 
 function Dashboard() {
-  const [artworks, setArtworks] = useState(() => [] as ReturnType<typeof MuseumStorageService.getArtworks>);
-  const [artists, setArtists] = useState(() => [] as ReturnType<typeof MuseumStorageService.getArtists>);
-  const [exhibitions, setExhibitions] = useState(() => [] as ReturnType<typeof MuseumStorageService.getExhibitions>);
+  const [artworks, setArtworks] = useState<Artwork[]>([]);
+  const [artists, setArtists] = useState<Artist[]>([]);
+  const [exhibitions, setExhibitions] = useState<Exhibition[]>([]);
 
   useEffect(() => {
-    setArtworks(MuseumStorageService.getArtworks());
-    setArtists(MuseumStorageService.getArtists());
-    setExhibitions(MuseumStorageService.getExhibitions());
+    void Promise.all([MuseumStorageService.getArtworks(), MuseumStorageService.getArtists(), MuseumStorageService.getExhibitions()])
+      .then(([artworkItems, artistItems, exhibitionItems]) => { setArtworks(artworkItems); setArtists(artistItems); setExhibitions(exhibitionItems); });
   }, []);
 
   // Group artworks by category

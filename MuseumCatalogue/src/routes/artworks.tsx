@@ -1,8 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { Artwork } from "../models/Artwork";
+import { Artist } from "../models/Artist";
+import { Exhibition } from "../models/Exhibition";
 import { MuseumStorageService } from "../services/MuseumStorageService";
 import { ValidationService } from "../services/ValidationService";
+import { useAuth } from "../lib/auth";
 
 export const Route = createFileRoute("/artworks")({
   head: () => ({ meta: [{ title: "Artworks — Museum Catalogue" }] }),
@@ -28,9 +31,10 @@ const empty: FormState = {
 };
 
 function ArtworksPage() {
+  const user = useAuth();
   const [items, setItems] = useState<Artwork[]>([]);
-  const [artists, setArtists] = useState(() => [] as ReturnType<typeof MuseumStorageService.getArtists>);
-  const [exhibitions, setExhibitions] = useState(() => [] as ReturnType<typeof MuseumStorageService.getExhibitions>);
+  const [artists, setArtists] = useState<Artist[]>([]);
+  const [exhibitions, setExhibitions] = useState<Exhibition[]>([]);
 
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<FormState>(empty);
@@ -41,9 +45,9 @@ function ArtworksPage() {
   const [filterCat, setFilterCat] = useState("");
 
   useEffect(() => {
-    setItems(MuseumStorageService.getArtworks());
-    setArtists(MuseumStorageService.getArtists());
-    setExhibitions(MuseumStorageService.getExhibitions());
+    void Promise.all([MuseumStorageService.getArtworks(), MuseumStorageService.getArtists(), MuseumStorageService.getExhibitions()])
+      .then(([artworks, artistItems, exhibitionItems]) => { setItems(artworks); setArtists(artistItems); setExhibitions(exhibitionItems); })
+      .catch((error) => setErrors([error.message]));
   }, []);
 
   const categories = useMemo(
@@ -52,7 +56,7 @@ function ArtworksPage() {
   );
 
   const visible = useMemo(
-    () => MuseumStorageService.searchArtworks(search || undefined, filterCat || undefined),
+    () => MuseumStorageService.searchArtworks(items, search || undefined, filterCat || undefined),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [search, filterCat, items],
   );
@@ -76,7 +80,7 @@ function ArtworksPage() {
     setShowForm(true);
   }
 
-  function save() {
+  async function save() {
     const errs = ValidationService.validateArtwork(form);
     if (errs.length) { setErrors(errs); return; }
     const artwork = new Artwork(
@@ -85,16 +89,18 @@ function ArtworksPage() {
       Number(form.yearCreated), Number(form.estimatedValue),
       form.condition, form.location, form.exhibitionId, form.description,
     );
-    if (editing) MuseumStorageService.updateArtwork(artwork);
-    else MuseumStorageService.addArtwork(artwork);
-    setItems(MuseumStorageService.getArtworks());
-    setShowForm(false);
+    try {
+      if (editing) await MuseumStorageService.updateArtwork(artwork);
+      else await MuseumStorageService.addArtwork(artwork);
+      setItems(await MuseumStorageService.getArtworks());
+      setShowForm(false);
+    } catch (error) { setErrors([(error as Error).message]); }
   }
 
-  function remove(id: string) {
+  async function remove(id: string) {
     if (!window.confirm("Delete this artwork? This cannot be undone.")) return;
-    MuseumStorageService.deleteArtwork(id);
-    setItems(MuseumStorageService.getArtworks());
+    try { await MuseumStorageService.deleteArtwork(id); setItems(await MuseumStorageService.getArtworks()); }
+    catch (error) { setErrors([(error as Error).message]); }
   }
 
   const artistName = (id: string) => artists.find((a) => a.id === id)?.fullName ?? "—";
@@ -173,7 +179,7 @@ function ArtworksPage() {
               {a.description && <p className="text-xs text-muted-foreground">{a.description}</p>}
               <div className="flex gap-2 pt-2">
                 <button onClick={() => openEdit(a)} className="px-3 py-1 rounded border border-input text-xs">Edit</button>
-                <button onClick={() => remove(a.id)} className="px-3 py-1 rounded bg-destructive text-destructive-foreground text-xs">Delete</button>
+                {user.role === "senior_curator" && <button onClick={() => remove(a.id)} className="px-3 py-1 rounded bg-destructive text-destructive-foreground text-xs">Delete</button>}
               </div>
             </article>
           ))}
