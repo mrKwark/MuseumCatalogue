@@ -9,15 +9,32 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as MuseumsRouteImport } from './routes/museums'
 import { Route as ExhibitionsRouteImport } from './routes/exhibitions'
+import { Route as EventsRouteImport } from './routes/events'
 import { Route as ArtworksRouteImport } from './routes/artworks'
 import { Route as ArtistsRouteImport } from './routes/artists'
 import { Route as AboutRouteImport } from './routes/about'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as MuseumsMuseumIdRouteImport } from './routes/museums.$museumId'
+import { Route as ExhibitionsExhibitionIdRouteImport } from './routes/exhibitions.$exhibitionId'
+import { Route as EventsEventIdRouteImport } from './routes/events.$eventId'
+import { Route as ArtworksArtworkIdRouteImport } from './routes/artworks.$artworkId'
+import { Route as ArtistsArtistIdRouteImport } from './routes/artists.$artistId'
 
+const MuseumsRoute = MuseumsRouteImport.update({
+  id: '/museums',
+  path: '/museums',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ExhibitionsRoute = ExhibitionsRouteImport.update({
   id: '/exhibitions',
   path: '/exhibitions',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const EventsRoute = EventsRouteImport.update({
+  id: '/events',
+  path: '/events',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ArtworksRoute = ArtworksRouteImport.update({
@@ -40,52 +57,151 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MuseumsMuseumIdRoute = MuseumsMuseumIdRouteImport.update({
+  id: '/$museumId',
+  path: '/$museumId',
+  getParentRoute: () => MuseumsRoute,
+} as any)
+const ExhibitionsExhibitionIdRoute = ExhibitionsExhibitionIdRouteImport.update({
+  id: '/$exhibitionId',
+  path: '/$exhibitionId',
+  getParentRoute: () => ExhibitionsRoute,
+} as any)
+const EventsEventIdRoute = EventsEventIdRouteImport.update({
+  id: '/$eventId',
+  path: '/$eventId',
+  getParentRoute: () => EventsRoute,
+} as any)
+const ArtworksArtworkIdRoute = ArtworksArtworkIdRouteImport.update({
+  id: '/$artworkId',
+  path: '/$artworkId',
+  getParentRoute: () => ArtworksRoute,
+} as any)
+const ArtistsArtistIdRoute = ArtistsArtistIdRouteImport.update({
+  id: '/$artistId',
+  path: '/$artistId',
+  getParentRoute: () => ArtistsRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
-  '/artists': typeof ArtistsRoute
-  '/artworks': typeof ArtworksRoute
-  '/exhibitions': typeof ExhibitionsRoute
+  '/artists': typeof ArtistsRouteWithChildren
+  '/artworks': typeof ArtworksRouteWithChildren
+  '/events': typeof EventsRouteWithChildren
+  '/exhibitions': typeof ExhibitionsRouteWithChildren
+  '/museums': typeof MuseumsRouteWithChildren
+  '/artists/$artistId': typeof ArtistsArtistIdRoute
+  '/artworks/$artworkId': typeof ArtworksArtworkIdRoute
+  '/events/$eventId': typeof EventsEventIdRoute
+  '/exhibitions/$exhibitionId': typeof ExhibitionsExhibitionIdRoute
+  '/museums/$museumId': typeof MuseumsMuseumIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
-  '/artists': typeof ArtistsRoute
-  '/artworks': typeof ArtworksRoute
-  '/exhibitions': typeof ExhibitionsRoute
+  '/artists': typeof ArtistsRouteWithChildren
+  '/artworks': typeof ArtworksRouteWithChildren
+  '/events': typeof EventsRouteWithChildren
+  '/exhibitions': typeof ExhibitionsRouteWithChildren
+  '/museums': typeof MuseumsRouteWithChildren
+  '/artists/$artistId': typeof ArtistsArtistIdRoute
+  '/artworks/$artworkId': typeof ArtworksArtworkIdRoute
+  '/events/$eventId': typeof EventsEventIdRoute
+  '/exhibitions/$exhibitionId': typeof ExhibitionsExhibitionIdRoute
+  '/museums/$museumId': typeof MuseumsMuseumIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
-  '/artists': typeof ArtistsRoute
-  '/artworks': typeof ArtworksRoute
-  '/exhibitions': typeof ExhibitionsRoute
+  '/artists': typeof ArtistsRouteWithChildren
+  '/artworks': typeof ArtworksRouteWithChildren
+  '/events': typeof EventsRouteWithChildren
+  '/exhibitions': typeof ExhibitionsRouteWithChildren
+  '/museums': typeof MuseumsRouteWithChildren
+  '/artists/$artistId': typeof ArtistsArtistIdRoute
+  '/artworks/$artworkId': typeof ArtworksArtworkIdRoute
+  '/events/$eventId': typeof EventsEventIdRoute
+  '/exhibitions/$exhibitionId': typeof ExhibitionsExhibitionIdRoute
+  '/museums/$museumId': typeof MuseumsMuseumIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/about' | '/artists' | '/artworks' | '/exhibitions'
+  fullPaths:
+    | '/'
+    | '/about'
+    | '/artists'
+    | '/artworks'
+    | '/events'
+    | '/exhibitions'
+    | '/museums'
+    | '/artists/$artistId'
+    | '/artworks/$artworkId'
+    | '/events/$eventId'
+    | '/exhibitions/$exhibitionId'
+    | '/museums/$museumId'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/about' | '/artists' | '/artworks' | '/exhibitions'
-  id: '__root__' | '/' | '/about' | '/artists' | '/artworks' | '/exhibitions'
+  to:
+    | '/'
+    | '/about'
+    | '/artists'
+    | '/artworks'
+    | '/events'
+    | '/exhibitions'
+    | '/museums'
+    | '/artists/$artistId'
+    | '/artworks/$artworkId'
+    | '/events/$eventId'
+    | '/exhibitions/$exhibitionId'
+    | '/museums/$museumId'
+  id:
+    | '__root__'
+    | '/'
+    | '/about'
+    | '/artists'
+    | '/artworks'
+    | '/events'
+    | '/exhibitions'
+    | '/museums'
+    | '/artists/$artistId'
+    | '/artworks/$artworkId'
+    | '/events/$eventId'
+    | '/exhibitions/$exhibitionId'
+    | '/museums/$museumId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AboutRoute: typeof AboutRoute
-  ArtistsRoute: typeof ArtistsRoute
-  ArtworksRoute: typeof ArtworksRoute
-  ExhibitionsRoute: typeof ExhibitionsRoute
+  ArtistsRoute: typeof ArtistsRouteWithChildren
+  ArtworksRoute: typeof ArtworksRouteWithChildren
+  EventsRoute: typeof EventsRouteWithChildren
+  ExhibitionsRoute: typeof ExhibitionsRouteWithChildren
+  MuseumsRoute: typeof MuseumsRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/museums': {
+      id: '/museums'
+      path: '/museums'
+      fullPath: '/museums'
+      preLoaderRoute: typeof MuseumsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/exhibitions': {
       id: '/exhibitions'
       path: '/exhibitions'
       fullPath: '/exhibitions'
       preLoaderRoute: typeof ExhibitionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/events': {
+      id: '/events'
+      path: '/events'
+      fullPath: '/events'
+      preLoaderRoute: typeof EventsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/artworks': {
@@ -116,15 +232,109 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/museums/$museumId': {
+      id: '/museums/$museumId'
+      path: '/$museumId'
+      fullPath: '/museums/$museumId'
+      preLoaderRoute: typeof MuseumsMuseumIdRouteImport
+      parentRoute: typeof MuseumsRoute
+    }
+    '/exhibitions/$exhibitionId': {
+      id: '/exhibitions/$exhibitionId'
+      path: '/$exhibitionId'
+      fullPath: '/exhibitions/$exhibitionId'
+      preLoaderRoute: typeof ExhibitionsExhibitionIdRouteImport
+      parentRoute: typeof ExhibitionsRoute
+    }
+    '/events/$eventId': {
+      id: '/events/$eventId'
+      path: '/$eventId'
+      fullPath: '/events/$eventId'
+      preLoaderRoute: typeof EventsEventIdRouteImport
+      parentRoute: typeof EventsRoute
+    }
+    '/artworks/$artworkId': {
+      id: '/artworks/$artworkId'
+      path: '/$artworkId'
+      fullPath: '/artworks/$artworkId'
+      preLoaderRoute: typeof ArtworksArtworkIdRouteImport
+      parentRoute: typeof ArtworksRoute
+    }
+    '/artists/$artistId': {
+      id: '/artists/$artistId'
+      path: '/$artistId'
+      fullPath: '/artists/$artistId'
+      preLoaderRoute: typeof ArtistsArtistIdRouteImport
+      parentRoute: typeof ArtistsRoute
+    }
   }
 }
+
+interface ArtistsRouteChildren {
+  ArtistsArtistIdRoute: typeof ArtistsArtistIdRoute
+}
+
+const ArtistsRouteChildren: ArtistsRouteChildren = {
+  ArtistsArtistIdRoute: ArtistsArtistIdRoute,
+}
+
+const ArtistsRouteWithChildren =
+  ArtistsRoute._addFileChildren(ArtistsRouteChildren)
+
+interface ArtworksRouteChildren {
+  ArtworksArtworkIdRoute: typeof ArtworksArtworkIdRoute
+}
+
+const ArtworksRouteChildren: ArtworksRouteChildren = {
+  ArtworksArtworkIdRoute: ArtworksArtworkIdRoute,
+}
+
+const ArtworksRouteWithChildren = ArtworksRoute._addFileChildren(
+  ArtworksRouteChildren,
+)
+
+interface EventsRouteChildren {
+  EventsEventIdRoute: typeof EventsEventIdRoute
+}
+
+const EventsRouteChildren: EventsRouteChildren = {
+  EventsEventIdRoute: EventsEventIdRoute,
+}
+
+const EventsRouteWithChildren =
+  EventsRoute._addFileChildren(EventsRouteChildren)
+
+interface ExhibitionsRouteChildren {
+  ExhibitionsExhibitionIdRoute: typeof ExhibitionsExhibitionIdRoute
+}
+
+const ExhibitionsRouteChildren: ExhibitionsRouteChildren = {
+  ExhibitionsExhibitionIdRoute: ExhibitionsExhibitionIdRoute,
+}
+
+const ExhibitionsRouteWithChildren = ExhibitionsRoute._addFileChildren(
+  ExhibitionsRouteChildren,
+)
+
+interface MuseumsRouteChildren {
+  MuseumsMuseumIdRoute: typeof MuseumsMuseumIdRoute
+}
+
+const MuseumsRouteChildren: MuseumsRouteChildren = {
+  MuseumsMuseumIdRoute: MuseumsMuseumIdRoute,
+}
+
+const MuseumsRouteWithChildren =
+  MuseumsRoute._addFileChildren(MuseumsRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AboutRoute: AboutRoute,
-  ArtistsRoute: ArtistsRoute,
-  ArtworksRoute: ArtworksRoute,
-  ExhibitionsRoute: ExhibitionsRoute,
+  ArtistsRoute: ArtistsRouteWithChildren,
+  ArtworksRoute: ArtworksRouteWithChildren,
+  EventsRoute: EventsRouteWithChildren,
+  ExhibitionsRoute: ExhibitionsRouteWithChildren,
+  MuseumsRoute: MuseumsRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

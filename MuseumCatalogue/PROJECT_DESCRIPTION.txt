@@ -1,0 +1,1025 @@
+MUSEUMCATALOGUE — АКТУАЛЬНОЕ ТЕХНИЧЕСКОЕ ОПИСАНИЕ
+Дата аудита: 2026-09-23
+Источник истины: фактический исходный код проекта и package.json.
+
+Документ заменяет старое описание проекта. Он описывает только то, что найдено в текущей реализации. Запланированные, но отсутствующие функции не считаются реализованными.
+
+================================================================================
+1. ОБЩАЯ ИДЕЯ ПРОЕКТА
+================================================================================
+
+MuseumCatalogue — публичный веб-каталог музеев и связанных с ними объектов культуры. Посетитель может открыть приложение без регистрации, просматривать каталоги, Details pages, Events, фотографии и навигационные ссылки. Управление записями выполняется авторизованными пользователями с ролями Curator и Senior Curator.
+
+Основные публичные области:
+- Dashboard с counters и opt-in Nearby Museums & Events;
+- Museums и Museum Details;
+- Artworks и Artwork Details;
+- Artists и Artist Details;
+- Exhibitions и Exhibition Details;
+- Events и Event Details;
+- About Project.
+
+Основные административные возможности:
+- создание и обновление catalogue records для Curator/Senior Curator;
+- удаление catalogue records только Senior Curator;
+- загрузка и удаление фотографий Curator/Senior Curator;
+- создание и редактирование Events, включая location, age restriction и post-event description.
+
+Guest является не записью пользователя в database, а публичным fallback в frontend. Guest не имеет cookie-сессии и может читать публичные данные, но не может выполнять защищённые mutation operations.
+
+================================================================================
+2. РОЛИ И ДОСТУП
+================================================================================
+
+В приложении фактически используются:
+- Guest — frontend read-only fallback;
+- Curator — зарегистрированный пользователь с правами чтения, создания и обновления;
+- Senior Curator — зарегистрированный пользователь с правами Curator плюс удаления.
+
+Первая зарегистрированная учётная запись получает роль senior_curator. Все последующие регистрации получают curator. Отдельного интерфейса управления ролями нет.
+
+Permissions на сервере:
+
+Операция                         Guest       Curator       Senior Curator
+READ публичных коллекций          YES         YES           YES
+CREATE catalogue record           NO          YES           YES
+UPDATE catalogue record           NO          YES           YES
+DELETE catalogue record           NO          NO            YES
+UPLOAD photo                      NO          YES           YES
+DELETE photo                      NO          YES           YES
+CREATE Event                      NO          YES           YES
+EDIT Event                        NO          YES           YES
+DELETE Event                      NO          NO            YES
+VIEW 18+ Event                    YES         YES           YES
+
+Frontend скрывает управляющие controls для Guest, но окончательное решение принимает server API. Для отсутствующего пользователя mutation request возвращает 401. Для Curator при DELETE catalogue record возвращается 403.
+
+Возрастное ограничение Event не создаёт отдельную permission model. Оно является только информационным полем.
+
+================================================================================
+3. TECHNOLOGY STACK
+================================================================================
+
+Фактический стек из package.json:
+- React 19.2.0;
+- TypeScript 5.8.3;
+- Vite 7.3.1 как build system;
+- TanStack Router 1.168.25;
+- TanStack Start 1.167.50 и @tanstack/react-start;
+- TanStack Router plugin 1.167.28;
+- React Query 5.83.0 (@tanstack/react-query);
+- Tailwind CSS 4.2.1 и @tailwindcss/vite;
+- Radix UI packages для существующих UI primitives;
+- lucide-react для иконок (dependency присутствует; не все страницы используют icons);
+- React Hook Form и Zod присутствуют в dependencies, но основные текущие catalogue forms реализованы controlled React state;
+- Node.js built-in crypto и fs/promises используются сервером;
+- Nitro присутствует в devDependencies через TanStack Start build;
+- ESLint 9 и Prettier используются для проверки и форматирования.
+
+CSS: Tailwind utility classes и src/styles.css с Tailwind v4 theme variables, semantic colors и light/dark tokens.
+
+Backend/server: server-side handlers TanStack Start/Vite плюс src/server.ts. API logic находится в src/lib/api.server.ts.
+
+Storage: JSON file storage, не SQLite и не SQL database.
+
+External services:
+- Google Geocoding API вызывается backend при наличии GOOGLE_MAPS_API_KEY;
+- Google Maps navigation — обычные external https URL;
+- Waze navigation — обычные external https URL;
+- Browser Geolocation API используется непосредственно в браузере для nearby calculation.
+
+Image handling: server-side files в data/uploads или MUSEUM_UPLOAD_DIR; JSON records содержат metadata/references.
+
+================================================================================
+4. АРХИТЕКТУРА И DATA FLOW
+================================================================================
+
+Высокоуровневый поток:
+
+Browser
+  -> React route/component
+  -> MuseumStorageService
+  -> fetch /api/...
+  -> src/server.ts
+  -> handleApi в src/lib/api.server.ts
+  -> currentUser и server-side authorization
+  -> JSON storage в src/lib/database.server.ts
+  -> JSON response
+  -> model.fromJSON
+  -> UI state
+
+Основные границы:
+
+Frontend:
+- src/routes содержит file-based routes и страницы;
+- src/components/PhotoGallery.tsx содержит общую gallery/upload UI;
+- src/lib/location.tsx содержит runtime location context и Haversine helper;
+- src/lib/auth.tsx содержит AuthContext и Guest fallback.
+
+Service layer:
+- MuseumStorageService скрывает fetch и сериализацию plain entities;
+- service преобразует JSON responses в экземпляры моделей через fromJSON;
+- UI не должен напрямую читать JSON file.
+
+Backend:
+- src/server.ts передаёт /api/* в handleApi;
+- остальные requests обслуживаются TanStack Start server entry;
+- error wrapper в src/server.ts нормализует catastrophic SSR errors.
+
+Models:
+- доменные classes находятся в src/models;
+- все основные классы наследуют BaseMuseumItem;
+- fromJSON восстанавливает classes из plain JSON.
+
+Persistence:
+- данные, пользователи и sessions находятся в одном JSON document;
+- фотографии физически лежат отдельно;
+- write operations сериализуются очередью и пишутся через temporary file + rename.
+
+================================================================================
+5. DOMAIN MODELS
+================================================================================
+
+5.1 BaseMuseumItem
+
+BaseMuseumItem содержит общий id и базовый contract для domain items. Конкретные модели наследуются от него и реализуют getDisplayInfo().
+
+5.2 Museum
+
+Фактические поля Museum:
+- id;
+- name;
+- location;
+- description;
+- country;
+- city;
+- address;
+- latitude: number | null;
+- longitude: number | null;
+- website;
+- legacy image;
+- createdAt;
+- updatedAt;
+- photos: максимум 5 metadata objects.
+
+Museum coordinates используются для Maps/Waze и nearby distance calculation. Legacy image при отсутствии photos адаптируется в первый gallery photo с generated legacy id.
+
+Связи:
+- Museum Details reverse-фильтрует Artwork по artwork.museumId;
+- Museum Details reverse-фильтрует Exhibition по exhibition.museumId;
+- Event может ссылаться на Museum через museumId.
+
+5.3 Artwork
+
+Фактические поля:
+- id;
+- title;
+- artistId;
+- category;
+- yearCreated;
+- estimatedValue;
+- condition;
+- location;
+- exhibitionId;
+- museumId;
+- description;
+- photos.
+
+Связи разрешаются по IDs в frontend:
+- Artwork -> Artist;
+- Artwork -> Museum;
+- Artwork -> Exhibition.
+
+5.4 Artist
+
+Фактические поля:
+- id;
+- fullName;
+- country;
+- birthYear;
+- artStyle;
+- biography;
+- photos.
+
+Artwork Details показывает связанного Artist через artistId. Обратный список Artworks на Artist Details текущим UI не реализован.
+
+5.5 Exhibition
+
+Фактические поля:
+- id;
+- name;
+- startDate;
+- endDate;
+- hall;
+- curator;
+- museumId;
+- description;
+- photos.
+
+Exhibition Details показывает ссылку на связанный Museum. Отдельный список Artworks на Exhibition Details текущим UI не реализован, хотя Artwork records имеют exhibitionId.
+
+5.6 Event
+
+Фактические поля:
+- id;
+- title;
+- description;
+- startDateTime;
+- endDateTime;
+- locationType: MUSEUM или CUSTOM;
+- ageRestriction: ALL, 12_PLUS, 16_PLUS или 18_PLUS;
+- museumId, optional для CUSTOM;
+- venueName;
+- address;
+- city;
+- country;
+- latitude;
+- longitude;
+- postEventDescription;
+- photos;
+- createdAt;
+- updatedAt.
+
+Event status не хранится как независимое изменяемое поле. Getter status вычисляет его от Date.now():
+- до startDateTime — PLANNED;
+- от startDateTime до endDateTime включительно — ACTIVE;
+- после endDateTime — COMPLETED.
+
+Age restriction полностью независим от status. Missing, null/empty legacy value нормализуется к ALL / All ages. Некорректное явно переданное значение отклоняется backend.
+
+5.7 Photo
+
+Photo metadata:
+- id;
+- url;
+- alt;
+- createdAt;
+- optional mime.
+
+Photo files не являются Base64 в JSON records.
+
+================================================================================
+6. EVENT SYSTEM
+================================================================================
+
+Events — отдельная сущность, не замена Exhibition.
+
+Create Event:
+- Curator/Senior Curator открывает форму на /events;
+- форма содержит title, start/end date-time, location type, Museum или custom location, description и age restriction;
+- age restriction select имеет All ages, 12+, 16+, 18+;
+- default — ALL / All ages;
+- server заново проверяет dates, location type, Museum existence и ageRestriction.
+
+Edit Event:
+- существующее событие загружается в ту же форму;
+- ageRestriction читается из record и может быть изменён;
+- photos при update сохраняются;
+- postEventDescription редактируется для existing Event.
+
+Location:
+- MUSEUM: backend проверяет museumId и копирует координаты выбранного Museum;
+- CUSTOM: требуется venue или address; backend пытается выполнить Google geocoding через уже существующий flow;
+- coordinates сохраняются в Event record после geocoding, если Google response доступен.
+
+Completed history:
+- COMPLETED Event не удаляется автоматически;
+- Events page сохраняет его в Past / Completed;
+- original description и postEventDescription являются разными полями;
+- Event Details остаётся публичным.
+
+Age restriction:
+- ALL -> All ages;
+- 12_PLUS -> 12+;
+- 16_PLUS -> 16+;
+- 18_PLUS -> 18+.
+
+Это только label/information. Нет age verification, login requirement, moderation, approval workflow, censorship или content blocking.
+
+================================================================================
+7. MUSEUM SYSTEM
+================================================================================
+
+/museums загружает публичный список Museums, search и curator controls.
+
+Поиск Museums выполняется в браузере по:
+- name;
+- location;
+- country;
+- city.
+
+Если runtime location доступна и search пуст, Museums page показывает максимум 5 ближайших Museums, отсортированных по Haversine distance. Если location unavailable/denied/not requested, показывается полный каталог. При наличии search query поиск снова выполняется по полному каталогу.
+
+/museums/:museumId — Museum Details:
+- данные выбранного Museum загружаются по ID;
+- показываются metadata, description, website, gallery;
+- есть Google Maps и Waze links;
+- показываются связанные Artwork и Exhibition;
+- названия связанных entities ведут на их Details routes.
+
+Google Maps/Waze предпочитают coordinates, затем используют текстовый location/address fallback.
+
+================================================================================
+8. ARTWORK SYSTEM
+================================================================================
+
+/artworks показывает cards, search по title и category filter. Artwork cards используют ID-based Details links.
+
+/artworks/:artworkId показывает:
+- title;
+- category;
+- year;
+- description;
+- Artist link через artistId;
+- Museum link через museumId;
+- photos/gallery;
+- curator photo controls.
+
+Exhibition relationship хранится в artwork.exhibitionId и используется в Artwork list, но Exhibition link на текущей Artwork Details page отдельно не отображается.
+
+================================================================================
+9. ARTIST SYSTEM
+================================================================================
+
+/artists показывает таблицу Artist records и curator controls. Artist name и Details link используют artistId.
+
+/artists/:artistId показывает:
+- fullName;
+- country;
+- birthYear;
+- biography;
+- photos/gallery;
+- curator photo controls.
+
+Отдельный список связанных Artworks на Artist Details page не реализован.
+
+================================================================================
+10. EXHIBITION SYSTEM
+================================================================================
+
+/exhibitions показывает Exhibition cards, dates, hall, curator и Museum relationship. Cards имеют ID-based Details navigation.
+
+/exhibitions/:exhibitionId показывает:
+- name;
+- startDate/endDate;
+- description;
+- linked Museum через museumId;
+- photos/gallery;
+- curator photo controls.
+
+Отдельный список связанных Artworks на Exhibition Details page не реализован, несмотря на наличие exhibitionId в Artwork model.
+
+================================================================================
+11. PHOTOS И FILE UPLOAD
+================================================================================
+
+Photos поддерживают:
+- Museum;
+- Artwork;
+- Artist;
+- Exhibition;
+- Event.
+
+Maximum: 5 photos per entity. Ограничение проверяется backend upload endpoint; frontend также отключает input при photos.length >= 5.
+
+Upload flow:
+Curator
+  -> image selection
+  -> FormData POST /api/photos
+  -> server auth check
+  -> entity lookup
+  -> maximum count check
+  -> MIME type check
+  -> file size check
+  -> signature/magic-byte check
+  -> UUID filename
+  -> write file to upload directory
+  -> append metadata to JSON entity record
+  -> response
+
+Endpoint:
+- POST /api/photos — authenticated Curator/Senior Curator upload;
+- GET /api/photos/:photoId — public file retrieval;
+- DELETE /api/photos/:photoId — Curator/Senior Curator gallery update.
+
+Фактическая валидация:
+- accepted MIME declaration: image/jpeg, image/png, image/webp;
+- max file size: 5 MB;
+- JPEG/PNG/WebP signatures проверяются server-side;
+- filename не берётся из user filename;
+- filename строится из crypto.randomUUID() и безопасного extension;
+- path строится через resolve(uploadDirectory, generatedName), поэтому user filename не управляет filesystem path;
+- максимум 5 проверяется API.
+
+Физическое хранение:
+- default directory: data/uploads;
+- configurable через MUSEUM_UPLOAD_DIR;
+- JSON содержит url, id, alt, createdAt, mime;
+- file content не хранится Base64.
+
+Gallery:
+- responsive grid 2 columns и sm:grid-cols-3;
+- alt text хранится в metadata и используется img alt;
+- есть upload previews через object URLs;
+- first/cover image отдельной общей cover abstraction нет;
+- legacy Museum.image преобразуется в первый photos item при rehydration.
+
+Security limitations:
+- нет проверки image dimensions;
+- нет malware scanning;
+- нет content moderation;
+- нет upload throttling/rate limiting;
+- dedicated upload endpoint валидирует файлы, но catalogue PUT принимает client-provided photo metadata и ограничивает только count.
+
+Photo lightbox реализован как fixed clickable div. Dialog semantics, Escape handling, focus trap и отдельная close button отсутствуют.
+
+================================================================================
+12. AUTHENTICATION И SESSIONS
+================================================================================
+
+Endpoints:
+- POST /api/auth/register;
+- POST /api/auth/login;
+- POST /api/auth/logout;
+- GET /api/auth/me.
+
+Register:
+- name минимум 2 символа;
+- базовая email regex validation;
+- password минимум 8 символов;
+- duplicate email -> 409;
+- first user -> senior_curator, subsequent -> curator.
+
+Password:
+- Node.js scryptSync;
+- random salt;
+- persisted form salt:hash;
+- verification uses timingSafeEqual.
+
+Session:
+- random 32-byte base64url token;
+- only SHA-256 token hash is stored in JSON;
+- session expiration 7 days;
+- cookie name museum_session;
+- HttpOnly;
+- SameSite=Lax;
+- Path=/;
+- Secure only when NODE_ENV=production;
+- logout removes stored session and expires cookie.
+
+Limitations:
+- no rate limiting;
+- no account lockout;
+- no password reset;
+- no role management UI/API;
+- no explicit CSRF token;
+- no login audit system.
+
+================================================================================
+13. API ENDPOINTS
+================================================================================
+
+Authentication:
+- POST /api/auth/register — public registration;
+- POST /api/auth/login — public login;
+- POST /api/auth/logout — clears current session;
+- GET /api/auth/me — returns current authenticated user or 401.
+
+Collections, public GET:
+- GET /api/museums
+- GET /api/museums/:id
+- GET /api/artworks
+- GET /api/artworks/:id
+- GET /api/artists
+- GET /api/artists/:id
+- GET /api/exhibitions
+- GET /api/exhibitions/:id
+- GET /api/events
+- GET /api/events/:id
+
+Collections, authenticated mutations:
+- POST /api/museums, /api/artworks, /api/artists, /api/exhibitions, /api/events — Curator or Senior Curator;
+- PUT /api/museums/:id, /api/artworks/:id, /api/artists/:id, /api/exhibitions/:id, /api/events/:id — Curator or Senior Curator;
+- DELETE same collection routes — Senior Curator only.
+
+Photos:
+- POST /api/photos — authenticated upload;
+- GET /api/photos/:photoId — public retrieval;
+- DELETE /api/photos/:photoId — Curator/Senior Curator.
+
+Maps/geocoding:
+- GET /api/geocode?address=... — calls backend Google Geocoding when key exists; returns coordinates or 404.
+
+Unsupported paths return 404. Unsupported methods on known records return 405. Auth failures return 401; forbidden operations generally return 403.
+
+================================================================================
+14. STORAGE / DATABASE
+================================================================================
+
+Текущая storage system — JSON document, не SQLite, не PostgreSQL и не другая SQL database.
+
+Path:
+- process.env.MUSEUM_DATA_FILE;
+- default: data/museum.json.
+
+Top-level collections:
+- users;
+- sessions;
+- museums;
+- artworks;
+- artists;
+- exhibitions;
+- events.
+
+Record IDs — string IDs. Relationships являются обычными ID fields, foreign key constraints отсутствуют. Database library не используется: применяется JSON.parse/JSON.stringify и node:fs/promises.
+
+Initialization:
+- если file отсутствует, in-code seed записывается;
+- missing collection arrays получают [];
+- если events collection отсутствует, seed events добавляется;
+- старые users получают role migration по index.
+
+Writes:
+- writeQueue сериализует concurrent writes;
+- temporary file создаётся в том же data directory;
+- запись завершается rename;
+- это уменьшает риск partially written JSON, но не превращает storage в transactional SQL database.
+
+Migrations:
+- полноценной migration system нет;
+- присутствуют lightweight backward-compatible defaults для roles, arrays, events и Event ageRestriction в model layer.
+
+================================================================================
+15. EXTERNAL APIs И NAVIGATION
+================================================================================
+
+Google Geocoding:
+- request выполняется backend-only в api.server.ts;
+- endpoint Google: maps.googleapis.com/maps/api/geocode/json;
+- address и server-side key отправляются Google;
+- GOOGLE_MAPS_API_KEY читается из environment;
+- ключ не передаётся React UI;
+- при отсутствии key geocode возвращает null/failure path;
+- Museum/Event coordinates сохраняются в catalogue records после успешного geocode.
+
+Google Maps navigation:
+- это не отдельный Maps SDK и не Directions API;
+- UI строит https://www.google.com/maps/search/?api=1&query=...;
+- coordinates используются предпочтительно;
+- если coordinates отсутствуют, используется encoded location/address/name text.
+
+Waze navigation:
+- это external navigation URL, не API request;
+- с coordinates: https://waze.com/ul?ll=LAT,LNG&navigate=yes;
+- без coordinates: https://waze.com/ul?q=...&navigate=yes;
+- helper находится в src/lib/location-links.ts;
+- Museum Details и Event Details используют этот helper.
+
+================================================================================
+16. GEOLOCATION И NEARBY
+================================================================================
+
+Browser API:
+- navigator.geolocation.getCurrentPosition;
+- opt-in по кнопке Use my location;
+- automatic permission request при открытии сайта отсутствует;
+- options: enableHighAccuracy false, timeout 15000 ms, maximumAge 300000 ms.
+
+Shared state:
+- LocationProvider в root shell;
+- useLocationState используется Dashboard и Museums page;
+- state живёт только в React memory текущего приложения;
+- fields: latitude, longitude, accuracy;
+- coordinates не отправляются backend, не пишутся в JSON/database/profile/localStorage и не логируются;
+- error diagnostics логируют только code/message через console.warn.
+
+Errors:
+- permission denied;
+- position unavailable;
+- timeout;
+- unsupported browser.
+
+Distance:
+- Haversine formula;
+- Earth radius 6371 km;
+- calculation client-side;
+- Google Directions API для distance не вызывается;
+- format: meters below 1 km, otherwise km.
+
+Dashboard:
+- максимум 5 ближайших Museums;
+- максимум 5 nearby Events;
+- Events только ACTIVE и PLANNED;
+- ACTIVE приоритетнее PLANNED;
+- затем startDateTime и distance;
+- COMPLETED не показываются в nearby, но остаются Events history;
+- MUSEUM Event использует coordinates linked Museum;
+- CUSTOM Event использует Event coordinates;
+- records без usable coordinates исключаются.
+
+Museums page:
+- при location и пустом search — максимум 5 nearest Museums;
+- при search — полный catalogue search, не только five nearest;
+- без location — полный catalogue;
+- search fields: name, location, country, city.
+
+В текущем browser environment network geolocation может вернуть POSITION_UNAVAILABLE, но это не ломает public catalogue.
+
+================================================================================
+17. ROUTING
+================================================================================
+
+Фактические public routes:
+- /;
+- /about;
+- /museums;
+- /museums/$museumId;
+- /artworks;
+- /artworks/$artworkId;
+- /artists;
+- /artists/$artistId;
+- /exhibitions;
+- /exhibitions/$exhibitionId;
+- /events;
+- /events/$eventId.
+
+routeTree.gen.ts генерируется TanStack Router plugin и не является ручным источником route definitions.
+
+Details navigation использует TanStack Link и entity IDs:
+- Museum -> Artwork/Exhibition;
+- Artwork -> Artist/Museum;
+- Exhibition -> Museum;
+- Event -> Museum;
+- Dashboard/catalogue cards -> corresponding Details.
+
+Direct URL и browser refresh для Details routes обслуживаются TanStack Start SSR/server entry. Public GET API не требует регистрации. Mutations защищены отдельно.
+
+================================================================================
+18. DASHBOARD
+================================================================================
+
+Dashboard содержит:
+- clickable statistics cards: Museums, Artworks, Artists, Exhibitions, Events;
+- Artworks by category summary;
+- Nearby Museums & Events;
+- Use my location button;
+- loading, error and empty states.
+
+Старый Polymorphic preview удалён только из public Dashboard UI. OOP implementation не удалена: BaseMuseumItem, subclasses, getDisplayInfo() и MuseumStorageService.describeAll() остаются в codebase.
+
+Dashboard statistics cards используют TanStack Link с route paths. Nearby cards используют entity IDs и публичные Details routes.
+
+================================================================================
+19. OOP И POLYMORPHISM
+================================================================================
+
+BaseMuseumItem — abstract base class для domain models и общий id behavior.
+
+Concrete subclasses:
+- Museum extends BaseMuseumItem;
+- Artwork extends BaseMuseumItem;
+- Artist extends BaseMuseumItem;
+- Exhibition extends BaseMuseumItem;
+- Event extends BaseMuseumItem.
+
+Каждый concrete class реализует getDisplayInfo(). MuseumStorageService.describeAll принимает BaseMuseumItem[] и вызывает item.getDisplayInfo() polymorphically. Это сохраняет coursework демонстрацию inheritance и dynamic dispatch, даже если технический список не отображается обычному Guest на Dashboard.
+
+Дополнительно используются encapsulation через private fields и public getters/setters, static fromJSON factories, domain status getter Event.status и typed role/location contracts.
+
+================================================================================
+20. SEARCH И FILTERS
+================================================================================
+
+Museums:
+- client-side search;
+- name, location, country, city;
+- nearby mode возвращается после очистки query.
+
+Artworks:
+- client-side title search;
+- exact category filter;
+- Museum/Artist/Exhibition names используются для отображения relationships.
+
+Artists:
+- list page не имеет отдельного search control.
+
+Exhibitions:
+- list page не имеет отдельного search control.
+
+Events:
+- list page не имеет отдельного search control;
+- list разбит на Planned, Active, Completed sections;
+- сортировка Planned по ближайшему startDateTime, Completed по последнему endDateTime;
+- отдельный age filter не реализован.
+
+Server-side search, pagination и query parameter search отсутствуют. Collection data загружается целиком в browser.
+
+================================================================================
+21. RESPONSIVE UI
+================================================================================
+
+Используются Tailwind breakpoints и utility classes:
+- grid-cols-1 для mobile;
+- sm:grid-cols-2/sm:grid-cols-3/sm:grid-cols-5;
+- md:grid-cols-2 и md:flex-row;
+- lg:grid-cols-2/lg:grid-cols-3;
+- flex-wrap для actions и navigation.
+
+Responsive areas:
+- root sidebar становится верхней/mobile navigation;
+- Dashboard stats и nearby cards перестраиваются;
+- catalogue cards используют responsive grids;
+- Event forms используют one-column mobile и two-column md layout;
+- galleries используют 2 columns mobile и 3 columns sm;
+- Details directions используют wrapping controls.
+
+Явного automated visual regression test в scripts нет. Некоторые длинные texts/cards могут требовать дополнительной ручной проверки.
+
+================================================================================
+22. ACCESSIBILITY
+================================================================================
+
+Реализовано:
+- root html lang="en";
+- native buttons и semantic links;
+- label элементы для основных inputs/selects;
+- alt text у gallery и legacy image;
+- focus-visible styles для многих internal links/controls;
+- role="status" для location messages/loading states;
+- typed Link поддерживает обычную keyboard navigation, Ctrl+Click и middle-click browser behavior;
+- age restriction select имеет label Age restriction;
+- statuses и age restriction показываются текстом, не только цветом.
+
+Ограничения:
+- PhotoGallery lightbox — div overlay без dialog role, focus trap, Escape close и explicit close button;
+- часть старых forms использует label wrapping, но единая component-level accessibility policy отсутствует;
+- некоторые loading/error outputs не имеют role=status;
+- aria-label и focus classes применены не абсолютно ко всем старым controls;
+- full-card overlay links требуют осторожности из-за layering с nested external/action links.
+
+================================================================================
+23. SEO
+================================================================================
+
+IMPLEMENTED:
+- document lang="en";
+- route-specific page titles через TanStack head для основных routes;
+- root title и meta description;
+- Dashboard meta description;
+- About meta description;
+- semantic h1/h2/h3 usage на новых страницах;
+- image alt text.
+
+PARTIALLY IMPLEMENTED:
+- Details pages имеют generic titles вида “Event details — Museum Catalogue”, “Artwork details — Museum Catalogue” и не включают actual entity name;
+- client-fetched entity content может зависеть от SSR/runtime data behavior.
+
+NOT IMPLEMENTED / не найдено:
+- canonical URLs;
+- Open Graph metadata;
+- Twitter cards;
+- JSON-LD/structured data;
+- sitemap.xml;
+- robots.txt;
+- полноценный entity-specific meta description для всех Details pages.
+
+================================================================================
+24. SECURITY: STRENGTHS
+================================================================================
+
+- Passwords не хранятся plaintext: scrypt с random salt;
+- session token в storage хранится как SHA-256 hash;
+- session cookie HttpOnly и SameSite=Lax;
+- Secure добавляется в production;
+- server-side authorization для CRUD и photo operations;
+- Guest не получает mutation access только из-за frontend hidden buttons;
+- upload MIME allowlist;
+- upload file size limit 5 MB;
+- magic-byte validation для JPEG/PNG/WebP;
+- server-generated UUID filenames;
+- user filename не используется как filesystem path;
+- environment files и uploads исключены из Git через .gitignore;
+- Google API secret не помещается в client source.
+
+================================================================================
+25. SECURITY: LIMITATIONS / RISKS
+================================================================================
+
+- Login/register rate limiting отсутствует;
+- account lockout отсутствует;
+- CSRF token mechanism отсутствует; cookie SameSite=Lax даёт ограниченную защиту, но не заменяет полноценный CSRF design;
+- CORS policy не является отдельной прикладной настройкой в handleApi;
+- upload throttling, malware scan, image dimension limit и content moderation отсутствуют;
+- JSON storage не предоставляет SQL transactions, relational constraints или concurrent multi-process coordination;
+- PUT может принимать photo metadata от client и не проверяет, что referenced photo file существует;
+- API не проверяет referential integrity обычных artistId/museumId/exhibitionId records;
+- password policy содержит длину и basic email validation, но не password breach/complexity policy;
+- нет password reset/account recovery;
+- public photo retrieval cacheable на год, поэтому удалённый файл/metadata может иметь cache considerations;
+- error handling возвращает понятные ошибки, но единая production error redaction policy отдельно не реализована.
+
+Potential secret detected: нет подтверждённого реального secret value в просмотренных файлах. `.env` и `.env.*` (кроме `.env.example`) игнорируются. В `.env.example` находится только placeholder name/value.
+
+================================================================================
+26. CONFIGURATION
+================================================================================
+
+GOOGLE_MAPS_API_KEY=...
+- server-only key for Google Geocoding API;
+- не должен добавляться в client source или repository.
+
+MUSEUM_DATA_FILE=...
+- optional path to JSON database;
+- default: data/museum.json.
+
+MUSEUM_UPLOAD_DIR=...
+- optional directory for uploaded image files;
+- default: data/uploads.
+
+NODE_ENV
+- влияет на добавление Secure cookie attribute в production.
+
+================================================================================
+27. PROJECT FILE STRUCTURE
+================================================================================
+
+Корневые файлы:
+- package.json — dependencies и scripts;
+- vite.config.ts — Vite plugins, TanStack Start, React, Tailwind, tsconfig paths;
+- tsconfig.json — TypeScript configuration;
+- eslint.config.js — ESLint rules;
+- components.json — UI component configuration;
+- README.md — user/developer overview;
+- PROJECT_DESCRIPTION.txt — этот technical audit;
+- .env.example — environment variable names;
+- .gitignore — ignores data, uploads, env and build outputs.
+
+Server/lib:
+- src/server.ts — server entry, API dispatch and SSR error normalization;
+- src/start.ts — TanStack Start instance and error middleware;
+- src/lib/api.server.ts — API routes, auth, authorization, geocoding, Event validation, photo upload;
+- src/lib/database.server.ts — JSON persistence, seed, users, sessions, password hashing;
+- src/lib/auth.tsx — frontend auth context and Guest fallback;
+- src/lib/location.tsx — shared browser geolocation, runtime context, Haversine distance;
+- src/lib/location-links.ts — Google Maps/Waze URL builders;
+- src/lib/error-capture.ts, error-page.ts — error handling utilities;
+- src/services/MuseumStorageService.ts — frontend API/service abstraction;
+- src/services/ValidationService.ts — client-side validation helpers.
+
+Models:
+- BaseMuseumItem.ts;
+- IMuseumItem.ts;
+- Museum.ts;
+- Artwork.ts;
+- Artist.ts;
+- Exhibition.ts;
+- Event.ts;
+- Photo.ts.
+
+Routes:
+- __root.tsx — shell, navigation, auth modal, AuthContext, LocationProvider;
+- index.tsx — Dashboard;
+- museums.tsx and museums.$museumId.tsx;
+- artworks.tsx and artworks.$artworkId.tsx;
+- artists.tsx and artists.$artistId.tsx;
+- exhibitions.tsx and exhibitions.$exhibitionId.tsx;
+- events.tsx and events.$eventId.tsx;
+- about.tsx;
+- routeTree.gen.ts — generated TanStack route tree.
+
+Components:
+- PhotoGallery.tsx — gallery, lightbox, upload manager, previews, remove action;
+- components/ui/* — Radix/Tailwind-style reusable UI primitives.
+
+================================================================================
+28. HOW TO RUN
+================================================================================
+
+Из application root, где находится package.json:
+
+npm install
+npm run dev
+
+Development script фактически выполняет vite dev. Обычно приложение доступно на http://localhost:5173, если порт свободен.
+
+Build:
+- npm run build — production client/SSR build;
+- npm run build:dev — development-mode Vite build;
+- npm run preview — Vite preview;
+- npm run lint — ESLint;
+- npm run format — Prettier write.
+
+Отдельного `typecheck` script в package.json нет. TypeScript можно запускать напрямую: `npx tsc --noEmit`.
+
+Перед использованием geocoding создать .env на основе .env.example и установить GOOGLE_MAPS_API_KEY. Без ключа public catalogue и fallback navigation links продолжают существовать, но backend geocoding может вернуть failure.
+
+================================================================================
+29. CURRENT PROJECT STATUS
+================================================================================
+
+IMPLEMENTED:
+- public Guest browsing;
+- Curator/Senior Curator authentication and server authorization;
+- Museum, Artwork, Artist, Exhibition and Event models;
+- public catalogue and Details routes;
+- ID-based entity navigation;
+- Event create/update/delete permission model;
+- automatic PLANNED/ACTIVE/COMPLETED status;
+- MUSEUM/CUSTOM Event locations;
+- post-event description;
+- informational ageRestriction with backward-compatible All ages default;
+- Google backend geocoding;
+- Google Maps and Waze navigation URLs;
+- max-five photo upload and gallery flow;
+- JSON persistence with atomic write queue;
+- browser geolocation context and Haversine nearby calculation;
+- Dashboard statistics and Nearby Museums & Events;
+- Museums page nearest-five mode and full-catalogue fallback;
+- client-side Museums/Artwork search/filter where specified;
+- responsive Tailwind layouts;
+- basic labels, alt text, semantic links and focus styles;
+- OOP inheritance and polymorphic getDisplayInfo().
+
+PARTIALLY IMPLEMENTED:
+- SEO: titles/descriptions exist, but entity-specific metadata, canonical, Open Graph, sitemap and structured data are absent;
+- Accessibility: core links/forms/images are usable, but lightbox dialog semantics and complete focus management are absent;
+- validation: Events have meaningful server-side validation; other entity validation is more heavily client-side and API does not enforce all domain invariants;
+- storage migration: JSON abstraction is suitable for later migration, but SQLite/SQL migration is not implemented;
+- file security: type/signature/size/path controls exist, but no malware scanning, dimension checks or throttling;
+- direct SSR data rendering: route shell/SSR exists, while many collection records are loaded client-side after route render.
+
+NOT IMPLEMENTED / KNOWN LIMITATIONS:
+- SQLite or relational database;
+- foreign keys and database indexes;
+- account role-management UI/API;
+- password reset;
+- login rate limiting and lockout;
+- CSRF token system;
+- server-side pagination and search;
+- Event age filtering UI;
+- Artist reverse Artwork list on Artist Details;
+- Exhibition reverse Artwork list on Exhibition Details;
+- canonical/OG/JSON-LD/sitemap/robots SEO system;
+- automated end-to-end test suite in package scripts;
+- image malware scanning/content moderation;
+- precise route entity metadata generated from loaded record.
+
+================================================================================
+30. COURSEWORK-RELEVANT FEATURES
+================================================================================
+
+Фактически демонстрируемые технические возможности:
+- React и TypeScript application;
+- Vite/TanStack Start SSR-capable routing;
+- TanStack Router file-based public and dynamic routes;
+- backend API layer;
+- CRUD operations;
+- cookie sessions;
+- password hashing with scrypt;
+- server-side authorization and role model;
+- OOP classes, inheritance and polymorphism;
+- BaseMuseumItem contract and getDisplayInfo overrides;
+- ID-based relationships between entities;
+- Event lifecycle calculation;
+- Event location abstraction;
+- Google backend geocoding;
+- Google Maps/Waze navigation links;
+- secure-ish validated local photo upload flow;
+- browser geolocation and Haversine calculation;
+- shared runtime context;
+- client-side search/filter;
+- responsive Tailwind UI;
+- form and backend validation;
+- error and loading states;
+- JSON persistence with atomic writes;
+- semantic route navigation.
+
+================================================================================
+31. DATA FLOW EXAMPLES
+================================================================================
+
+Guest opens Museum Details:
+Browser -> /museums/mu-1 -> MuseumStorageService.getMuseums() -> GET /api/museums -> readDatabase() -> JSON record -> Museum.fromJSON() -> Museum Details UI.
+
+Curator creates Event:
+Curator -> Event form -> client checks dates/location -> Event model -> MuseumStorageService.addEvent() -> POST /api/events -> currentUser/session check -> validateEvent() -> ageRestriction normalization -> location validation/geocoding -> saveDatabase() -> JSON response -> Events UI reload.
+
+User finds nearby Museum:
+Use my location -> browser Geolocation API -> runtime LocationProvider state -> Museum/Event data already loaded -> Haversine calculation -> sort by distance -> nearest cards -> TanStack Link -> Details route.
+
+User opens Event with location:
+Event Details -> Event/Museum records -> coordinate selection based on MUSEUM/CUSTOM -> location-links helper -> external Google Maps/Waze URL. No Google Directions request is made.
+
+Photo upload:
+Curator -> file input -> local preview object URL -> FormData POST /api/photos -> auth/entity/count/type/size/signature checks -> UUID file in data/uploads -> photo metadata in JSON -> gallery reload.
+
+Guest access:
+No session cookie -> /api/auth/me returns 401 -> root frontend uses guest fallback -> public GET collection requests remain available -> mutation request returns 401.
+
+================================================================================
+32. FINAL FACTUAL SUMMARY
+================================================================================
+
+MuseumCatalogue is currently a public-first React/TypeScript museum catalogue with TanStack Start/Router, server-side JSON API, cookie sessions, scrypt password hashing, Curator/Senior Curator authorization, five domain collections plus Events, local validated photo uploads, backend Google geocoding, external Maps/Waze links, and browser-only nearby calculations.
+
+The project is significantly more complete than the old PROJECT_DESCRIPTION indicated. The most important current limitations are that persistence is still JSON rather than SQL, automated typecheck currently reports an existing vite.config.ts tanstackStart typing mismatch, SEO metadata is basic, and security/accessibility hardening is incomplete in the areas explicitly listed above.

@@ -15,8 +15,12 @@ dist-ssr
 .tanstack/**
 .nitro
 *.local
+.env
+.env.*
+!.env.example
 data/museum.json
 data/*.tmp
+data/uploads/
 
 # Wrangler / Cloudflare
 .wrangler/
@@ -32,3 +36,4 @@ data/*.tmp
 *.njsproj
 *.sln
 *.sw?
+.vs/

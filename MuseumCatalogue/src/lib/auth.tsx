@@ -1,10 +1,9 @@
 import { createContext, useContext } from "react";
 import type { AuthUser } from "../services/MuseumStorageService";
 
-export const AuthContext = createContext<AuthUser | null>(null);
+export const guestUser: AuthUser = { id: null, name: "Guest", email: "", role: "guest" };
+export const AuthContext = createContext<AuthUser | null>(guestUser);
 
 export function useAuth(): AuthUser {
-  const user = useContext(AuthContext);
-  if (!user) throw new Error("useAuth must be used inside an authenticated application");
-  return user;
+  return useContext(AuthContext) ?? guestUser;
 }

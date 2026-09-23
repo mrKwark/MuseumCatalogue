@@ -4,7 +4,10 @@ export const Route = createFileRoute("/about")({
   head: () => ({
     meta: [
       { title: "About — Museum Catalogue" },
-      { name: "description", content: "Architecture, curator roles and security in Museum Catalogue." },
+      {
+        name: "description",
+        content: "Architecture, curator roles and security in Museum Catalogue.",
+      },
     ],
   }),
   component: About,
@@ -23,9 +26,9 @@ function About() {
       <section className="space-y-3">
         <h3 className="text-xl font-semibold">Purpose</h3>
         <p className="leading-relaxed">
-          Museum Catalogue was developed as a final project for the Object-Oriented
-          Development module. It allows registered curators to manage artworks,
-          artists and exhibitions through one catalogue shared by every user.
+          Museum Catalogue was developed as a final project for the Object-Oriented Development
+          module. It allows registered curators to manage artworks, artists and exhibitions through
+          one catalogue shared by every user.
         </p>
       </section>
 
@@ -53,18 +56,17 @@ function About() {
       <section className="space-y-3">
         <h3 className="text-xl font-semibold">Object-oriented design</h3>
         <p className="leading-relaxed text-muted-foreground">
-          The domain model demonstrates interfaces, an abstract base class,
-          inheritance, encapsulation and polymorphism. Artwork, Artist and
-          Exhibition share a common contract while providing their own data and
-          display behaviour.
+          The domain model demonstrates interfaces, an abstract base class, inheritance,
+          encapsulation and polymorphism. Artwork, Artist and Exhibition share a common contract
+          while providing their own data and display behaviour.
         </p>
       </section>
 
       <section className="rounded-lg border border-border bg-card p-5">
         <h3 className="font-semibold">Technology</h3>
         <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-          React, TypeScript, TanStack Start, TanStack Router, Vite, Tailwind CSS
-          and a Node.js API with shared server-side persistence.
+          React, TypeScript, TanStack Start, TanStack Router, Vite, Tailwind CSS and a Node.js API
+          with shared server-side persistence.
         </p>
       </section>
     </div>

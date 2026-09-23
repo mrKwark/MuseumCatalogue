@@ -10,9 +10,9 @@ import {
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { AuthService, type AuthUser } from "../services/MuseumStorageService";
 import { AuthContext } from "../lib/auth";
+import { LocationProvider } from "../lib/location";
 
 import appCss from "../styles.css?url";
-
 
 function NotFoundComponent() {
   return (
@@ -39,7 +39,6 @@ function NotFoundComponent() {
 function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
   console.error(error);
   const router = useRouter();
-
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
@@ -104,13 +103,27 @@ function RootShell({ children }: { children: ReactNode }) {
 
 const navItems = [
   { to: "/", label: "Dashboard" },
+  { to: "/museums", label: "Museums" },
   { to: "/artworks", label: "Artworks" },
   { to: "/artists", label: "Artists" },
   { to: "/exhibitions", label: "Exhibitions" },
+  { to: "/events", label: "Events" },
   { to: "/about", label: "About Project" },
 ] as const;
 
-function Sidebar({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
+function Sidebar({
+  user,
+  onLogout,
+  onSignIn,
+  onRegister,
+}: {
+  user: AuthUser;
+  onLogout: () => void;
+  onSignIn: () => void;
+  onRegister: () => void;
+}) {
+  const isGuest = user.role === "guest";
+
   return (
     <aside className="w-full md:w-64 md:min-h-screen bg-sidebar text-sidebar-foreground border-b md:border-b-0 md:border-r border-sidebar-border">
       <div className="p-6">
@@ -124,17 +137,48 @@ function Sidebar({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
             to={item.to}
             activeOptions={{ exact: item.to === "/" }}
             className="px-3 py-2 rounded-md text-sm font-medium hover:bg-sidebar-accent hover:text-sidebar-accent-foreground transition-colors"
-            activeProps={{ className: "px-3 py-2 rounded-md text-sm font-medium bg-sidebar-primary text-sidebar-primary-foreground" }}
+            activeProps={{
+              className:
+                "px-3 py-2 rounded-md text-sm font-medium bg-sidebar-primary text-sidebar-primary-foreground",
+            }}
           >
             {item.label}
           </Link>
         ))}
       </nav>
       <div className="mx-3 mb-6 border-t border-sidebar-border pt-4">
-        <p className="px-3 text-sm font-medium">{user.name}</p>
-        <p className="px-3 text-xs text-muted-foreground truncate">{user.email}</p>
-        <p className="px-3 mt-1 text-xs text-muted-foreground">{user.role === "senior_curator" ? "Senior curator" : "Curator"}</p>
-        <button onClick={onLogout} className="mt-3 w-full rounded-md border border-sidebar-border px-3 py-2 text-left text-sm hover:bg-sidebar-accent">Sign out</button>
+        {isGuest ? (
+          <>
+            <p className="px-3 text-sm font-semibold">Browsing as Guest</p>
+            <p className="px-3 mt-1 text-xs text-muted-foreground">Public catalogue view</p>
+            <button
+              onClick={onSignIn}
+              className="mt-3 w-full rounded-md border border-sidebar-border px-3 py-2 text-left text-sm hover:bg-sidebar-accent"
+            >
+              Sign in
+            </button>
+            <button
+              onClick={onRegister}
+              className="mt-2 w-full rounded-md bg-primary px-3 py-2 text-left text-sm font-medium text-primary-foreground hover:opacity-90"
+            >
+              Register as Curator
+            </button>
+          </>
+        ) : (
+          <>
+            <p className="px-3 text-sm font-medium">{user.name}</p>
+            <p className="px-3 text-xs text-muted-foreground truncate">{user.email}</p>
+            <p className="px-3 mt-1 text-xs text-muted-foreground">
+              {user.role === "senior_curator" ? "Senior curator" : "Curator"}
+            </p>
+            <button
+              onClick={onLogout}
+              className="mt-3 w-full rounded-md border border-sidebar-border px-3 py-2 text-left text-sm hover:bg-sidebar-accent"
+            >
+              Sign out
+            </button>
+          </>
+        )}
       </div>
     </aside>
   );
@@ -142,65 +186,213 @@ function Sidebar({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
-  const [user, setUser] = useState<AuthUser | null>(null);
+  const [user, setUser] = useState<AuthUser>({ id: null, name: "Guest", email: "", role: "guest" });
   const [checking, setChecking] = useState(true);
-  useEffect(() => { void AuthService.me().then(setUser).catch(() => setUser(null)).finally(() => setChecking(false)); }, []);
+  const [authMode, setAuthMode] = useState<"signin" | "register" | null>(null);
 
-  if (checking) return <div className="flex min-h-screen items-center justify-center text-muted-foreground">Loading…</div>;
-  if (!user) return <AuthScreen onAuthenticated={setUser} />;
+  useEffect(() => {
+    void AuthService.me()
+      .then(setUser)
+      .catch(() => setUser({ id: null, name: "Guest", email: "", role: "guest" }))
+      .finally(() => setChecking(false));
+  }, []);
 
-  async function logout() { await AuthService.logout(); setUser(null); queryClient.clear(); }
+  if (checking)
+    return (
+      <div className="flex min-h-screen items-center justify-center text-muted-foreground">
+        Loading…
+      </div>
+    );
+
+  async function logout() {
+    try {
+      await AuthService.logout();
+    } finally {
+      setUser({ id: null, name: "Guest", email: "", role: "guest" });
+      setAuthMode(null);
+      queryClient.clear();
+    }
+  }
+
   return (
     <QueryClientProvider client={queryClient}>
       <AuthContext.Provider value={user}>
-        <div className="flex flex-col md:flex-row min-h-screen w-full bg-background">
-          <Sidebar user={user} onLogout={() => void logout()} />
-          <main className="flex-1 p-6 md:p-10 max-w-6xl mx-auto w-full">
-            <Outlet />
-          </main>
-        </div>
+        <LocationProvider>
+          <div className="flex flex-col md:flex-row min-h-screen w-full bg-background">
+            <Sidebar
+              user={user}
+              onLogout={() => void logout()}
+              onSignIn={() => setAuthMode("signin")}
+              onRegister={() => setAuthMode("register")}
+            />
+            <main className="flex-1 p-6 md:p-10 max-w-6xl mx-auto w-full">
+              <Outlet />
+            </main>
+          </div>
+        </LocationProvider>
+        {authMode && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+            <div className="w-full max-w-md rounded-xl border border-border bg-background p-0 shadow-2xl">
+              <AuthScreen
+                mode={authMode}
+                onAuthenticated={(nextUser) => {
+                  setUser(nextUser);
+                  setAuthMode(null);
+                }}
+                onCancel={() => setAuthMode(null)}
+              />
+            </div>
+          </div>
+        )}
       </AuthContext.Provider>
     </QueryClientProvider>
   );
 }
 
-function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUser) => void }) {
-  const [registering, setRegistering] = useState(false);
+function AuthScreen({
+  mode,
+  onAuthenticated,
+  onCancel,
+}: {
+  mode: "signin" | "register";
+  onAuthenticated: (user: AuthUser) => void;
+  onCancel?: () => void;
+}) {
+  const [registering, setRegistering] = useState(mode === "register");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    setRegistering(mode === "register");
+    setError("");
+  }, [mode]);
+
   async function submit(event: FormEvent) {
-    event.preventDefault(); setError(""); setBusy(true);
-    try { onAuthenticated(registering ? await AuthService.register(name, email, password) : await AuthService.login(email, password)); }
-    catch (reason) { setError((reason as Error).message); }
-    finally { setBusy(false); }
+    event.preventDefault();
+    setError("");
+    setBusy(true);
+    try {
+      onAuthenticated(
+        registering
+          ? await AuthService.register(name, email, password)
+          : await AuthService.login(email, password),
+      );
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
-    <main className="min-h-screen bg-background px-4 py-12 flex items-center justify-center">
+    <main className="bg-background px-4 py-6 flex items-center justify-center">
       <section className="w-full max-w-md rounded-xl border border-border bg-card p-8 shadow-sm">
-        <h1 className="text-2xl font-bold">Museum Catalogue</h1>
-        <p className="mt-2 text-sm text-muted-foreground">{registering ? "Create a curator account." : "Sign in to manage the shared collection."}</p>
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-bold">Museum Catalogue</h1>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {registering
+                ? "Create a curator account."
+                : "Sign in to manage the shared collection."}
+            </p>
+          </div>
+          {onCancel && (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded-md border border-input px-2 py-1 text-xs"
+            >
+              Close
+            </button>
+          )}
+        </div>
         <div className="mt-6 grid grid-cols-2 rounded-lg bg-muted p-1">
-          <button type="button" onClick={() => { setRegistering(false); setError(""); }} className={`rounded-md px-3 py-2 text-sm ${!registering ? "bg-background shadow-sm" : ""}`}>Sign in</button>
-          <button type="button" onClick={() => { setRegistering(true); setError(""); }} className={`rounded-md px-3 py-2 text-sm ${registering ? "bg-background shadow-sm" : ""}`}>Register</button>
+          <button
+            type="button"
+            onClick={() => {
+              setRegistering(false);
+              setError("");
+            }}
+            className={`rounded-md px-3 py-2 text-sm ${!registering ? "bg-background shadow-sm" : ""}`}
+          >
+            Sign in
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRegistering(true);
+              setError("");
+            }}
+            className={`rounded-md px-3 py-2 text-sm ${registering ? "bg-background shadow-sm" : ""}`}
+          >
+            Register
+          </button>
         </div>
         <form onSubmit={submit} className="mt-6 space-y-4">
-          {registering && <AuthField label="Name" value={name} onChange={setName} autoComplete="name" />}
-          <AuthField label="Email" value={email} onChange={setEmail} type="email" autoComplete="email" />
-          <AuthField label="Password" value={password} onChange={setPassword} type="password" autoComplete={registering ? "new-password" : "current-password"} />
-          {registering && <p className="text-xs text-muted-foreground">Use at least 8 characters.</p>}
-          {error && <p className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
-          <button disabled={busy} className="w-full rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-60">{busy ? "Please wait…" : registering ? "Create account" : "Sign in"}</button>
+          {registering && (
+            <AuthField label="Name" value={name} onChange={setName} autoComplete="name" />
+          )}
+          <AuthField
+            label="Email"
+            value={email}
+            onChange={setEmail}
+            type="email"
+            autoComplete="email"
+          />
+          <AuthField
+            label="Password"
+            value={password}
+            onChange={setPassword}
+            type="password"
+            autoComplete={registering ? "new-password" : "current-password"}
+          />
+          {registering && (
+            <p className="text-xs text-muted-foreground">Use at least 8 characters.</p>
+          )}
+          {error && (
+            <p className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <button
+            disabled={busy}
+            className="w-full rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-60"
+          >
+            {busy ? "Please wait…" : registering ? "Create account" : "Sign in"}
+          </button>
         </form>
       </section>
     </main>
   );
 }
 
-function AuthField({ label, value, onChange, type = "text", autoComplete }: { label: string; value: string; onChange: (value: string) => void; type?: string; autoComplete: string }) {
-  return <label className="block text-sm font-medium">{label}<input required type={type} value={value} onChange={(event) => onChange(event.target.value)} autoComplete={autoComplete} className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 font-normal" /></label>;
+function AuthField({
+  label,
+  value,
+  onChange,
+  type = "text",
+  autoComplete,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  type?: string;
+  autoComplete: string;
+}) {
+  return (
+    <label className="block text-sm font-medium">
+      {label}
+      <input
+        required
+        type={type}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        autoComplete={autoComplete}
+        className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 font-normal"
+      />
+    </label>
+  );
 }

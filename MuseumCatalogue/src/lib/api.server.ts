@@ -1,14 +1,33 @@
-import { createToken, hashPassword, hashToken, readDatabase, saveDatabase, verifyPassword } from "./database.server";
+import {
+  createToken,
+  hashPassword,
+  hashToken,
+  readDatabase,
+  saveDatabase,
+  verifyPassword,
+} from "./database.server";
+import { mkdir, readFile as readUpload, unlink, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { MAX_PHOTOS } from "../models/Photo";
+import { normalizeAgeRestriction } from "../models/Event";
 
 const COOKIE = "museum_session";
-const collections = ["artworks", "artists", "exhibitions"] as const;
+const collections = ["museums", "artworks", "artists", "exhibitions", "events"] as const;
 type Collection = (typeof collections)[number];
 
 const json = (body: unknown, status = 200, headers?: HeadersInit) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", ...headers },
+  });
 
 function cookieValue(request: Request): string | undefined {
-  return request.headers.get("cookie")?.split(";").map((value) => value.trim()).find((value) => value.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+  return request.headers
+    .get("cookie")
+    ?.split(";")
+    .map((value) => value.trim())
+    .find((value) => value.startsWith(`${COOKIE}=`))
+    ?.slice(COOKIE.length + 1);
 }
 
 async function currentUser(request: Request) {
@@ -16,19 +35,275 @@ async function currentUser(request: Request) {
   if (!token) return null;
   const database = await readDatabase();
   const now = Date.now();
-  const session = database.sessions.find((item) => item.tokenHash === hashToken(token) && Date.parse(item.expiresAt) > now);
+  const session = database.sessions.find(
+    (item) => item.tokenHash === hashToken(token) && Date.parse(item.expiresAt) > now,
+  );
   if (!session) return null;
   const user = database.users.find((item) => item.id === session.userId);
   return user ? { id: user.id, name: user.name, email: user.email, role: user.role } : null;
 }
 
 async function body(request: Request): Promise<Record<string, unknown>> {
-  try { return await request.json() as Record<string, unknown>; }
-  catch { throw new Error("Invalid JSON body"); }
+  try {
+    return (await request.json()) as Record<string, unknown>;
+  } catch {
+    throw new Error("Invalid JSON body");
+  }
 }
 
 function sessionCookie(token: string, maxAge = 60 * 60 * 24 * 7) {
   return `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${process.env.NODE_ENV === "production" ? "; Secure" : ""}`;
+}
+
+type GeocodeApiResponse = {
+  status?: string;
+  results?: Array<{
+    formatted_address?: string;
+    geometry?: {
+      location?: {
+        lat?: number;
+        lng?: number;
+      };
+    };
+  }>;
+};
+
+function getGoogleMapsApiKey() {
+  if (typeof process !== "undefined" && typeof process.loadEnvFile === "function") {
+    try {
+      process.loadEnvFile();
+    } catch {
+      // Ignore missing .env files.
+    }
+  }
+
+  return String(process.env.GOOGLE_MAPS_API_KEY ?? "").trim();
+}
+
+function getMuseumAddressValue(item: Record<string, unknown>): string {
+  const parts = [
+    String(item.address ?? ""),
+    String(item.city ?? ""),
+    String(item.country ?? ""),
+    String(item.location ?? ""),
+  ].filter((part) => part.trim().length > 0);
+
+  return parts.join(", ");
+}
+
+function getEventAddressValue(item: Record<string, unknown>): string {
+  return [item.venueName, item.address, item.city, item.country]
+    .map((part) => String(part ?? "").trim())
+    .filter(Boolean)
+    .join(", ");
+}
+
+async function geocodeAddress(rawAddress: string): Promise<{
+  latitude: number;
+  longitude: number;
+  formattedAddress: string;
+} | null> {
+  const address = rawAddress.trim();
+  if (!address) return null;
+
+  const apiKey = getGoogleMapsApiKey();
+  if (!apiKey) return null;
+
+  try {
+    const requestUrl = `https://maps.googleapis.com/maps/api/geocode/json?${new URLSearchParams({
+      address,
+      key: apiKey,
+    }).toString()}`;
+
+    const response = await fetch(requestUrl, {
+      headers: { Accept: "application/json" },
+    });
+
+    if (!response.ok) return null;
+
+    const payload = (await response.json()) as GeocodeApiResponse;
+    const result = payload.results?.[0];
+    const location = result?.geometry?.location;
+
+    if (
+      payload.status !== "OK" ||
+      !result ||
+      !location ||
+      typeof location.lat !== "number" ||
+      typeof location.lng !== "number"
+    ) {
+      return null;
+    }
+
+    return {
+      latitude: location.lat,
+      longitude: location.lng,
+      formattedAddress: result.formatted_address ?? address,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function applyMuseumCoordinates(item: Record<string, unknown>): Promise<void> {
+  const address = getMuseumAddressValue(item);
+  if (!address) return;
+
+  const geocode = await geocodeAddress(address);
+  if (!geocode) return;
+
+  item.latitude = geocode.latitude;
+  item.longitude = geocode.longitude;
+  if (!String(item.location ?? "").trim()) {
+    item.location = geocode.formattedAddress;
+  }
+}
+
+async function applyEventCoordinates(
+  item: Record<string, unknown>,
+  database: Awaited<ReturnType<typeof readDatabase>>,
+): Promise<void> {
+  if (item.locationType === "MUSEUM") {
+    const museum = database.museums.find((candidate) => candidate.id === item.museumId);
+    if (!museum) throw new Error("A valid museum is required for a museum event.");
+    item.latitude = museum.latitude ?? null;
+    item.longitude = museum.longitude ?? null;
+    return;
+  }
+  if (item.locationType !== "CUSTOM") throw new Error("Event location type is invalid.");
+  const address = getEventAddressValue(item);
+  if (!address) throw new Error("Custom events require a venue or address.");
+  const geocode = await geocodeAddress(address);
+  if (geocode) {
+    item.latitude = geocode.latitude;
+    item.longitude = geocode.longitude;
+  }
+}
+
+function validateEvent(item: Record<string, unknown>): string | null {
+  const start = Date.parse(String(item.startDateTime ?? ""));
+  const end = Date.parse(String(item.endDateTime ?? ""));
+  if (!String(item.title ?? "").trim()) return "Event title is required.";
+  if (!Number.isFinite(start) || !Number.isFinite(end))
+    return "Event dates must be valid date-times.";
+  if (end < start) return "Event end date-time must be after the start date-time.";
+  if (
+    item.ageRestriction !== undefined &&
+    item.ageRestriction !== null &&
+    item.ageRestriction !== "" &&
+    normalizeAgeRestriction(item.ageRestriction) !== item.ageRestriction
+  ) {
+    return "Event age restriction is invalid.";
+  }
+  return null;
+}
+
+const uploadDirectory = resolve(process.env.MUSEUM_UPLOAD_DIR ?? "data/uploads");
+const photoMimeExtensions: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+};
+const maxUploadBytes = 5 * 1024 * 1024;
+
+function photoCollection(value: string): Collection | null {
+  return collections.includes(value as Collection) ? (value as Collection) : null;
+}
+
+function isValidImageBytes(mime: string, bytes: Uint8Array) {
+  if (mime === "image/jpeg") return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (mime === "image/png")
+    return bytes
+      .slice(0, 8)
+      .every((value, index) => value === [137, 80, 78, 71, 13, 10, 26, 10][index]);
+  return (
+    mime === "image/webp" &&
+    new TextDecoder().decode(bytes.slice(0, 4)) === "RIFF" &&
+    new TextDecoder().decode(bytes.slice(8, 12)) === "WEBP"
+  );
+}
+
+async function handlePhotoUpload(
+  request: Request,
+  database: Awaited<ReturnType<typeof readDatabase>>,
+) {
+  const user = await currentUser(request);
+  if (!user) return json({ error: "Authentication required." }, 401);
+  const form = await request.formData();
+  const collection = photoCollection(String(form.get("entityType") ?? ""));
+  const entityId = String(form.get("entityId") ?? "");
+  const file = form.get("file");
+  if (!collection || !entityId || !(file instanceof File))
+    return json({ error: "Entity and image file are required." }, 400);
+  const entity = database[collection].find((item) => item.id === entityId);
+  if (!entity) return json({ error: "Item not found." }, 404);
+  const photos = Array.isArray(entity.photos) ? entity.photos : [];
+  if (photos.length >= MAX_PHOTOS)
+    return json({ error: `Each item can have at most ${MAX_PHOTOS} photos.` }, 409);
+  const extension = photoMimeExtensions[file.type];
+  if (!extension) return json({ error: "Only JPEG, PNG, and WebP images are supported." }, 415);
+  if (file.size > maxUploadBytes) return json({ error: "Images must be 5 MB or smaller." }, 413);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (!isValidImageBytes(file.type, bytes))
+    return json({ error: "The uploaded file is not a valid image." }, 415);
+  const id = crypto.randomUUID();
+  await mkdir(uploadDirectory, { recursive: true });
+  await writeFile(resolve(uploadDirectory, `${id}.${extension}`), bytes);
+  const photo = {
+    id,
+    url: `/api/photos/${id}`,
+    alt:
+      String(form.get("alt") ?? "").trim() ||
+      `${String(entity.title ?? entity.name ?? entity.fullName ?? "Catalogue item")} photo`,
+    createdAt: new Date().toISOString(),
+    mime: file.type,
+  };
+  entity.photos = [...photos, photo];
+  await saveDatabase(database);
+  return json(photo, 201);
+}
+
+async function handlePhotoRequest(
+  request: Request,
+  photoId: string,
+  database: Awaited<ReturnType<typeof readDatabase>>,
+) {
+  for (const collection of collections) {
+    const entity = database[collection].find(
+      (item) => Array.isArray(item.photos) && item.photos.some((photo) => photo.id === photoId),
+    );
+    const photo =
+      entity && (entity.photos as Record<string, unknown>[]).find((item) => item.id === photoId);
+    if (!entity || !photo) continue;
+    const extension =
+      photo.mime === "image/png" ? "png" : photo.mime === "image/webp" ? "webp" : "jpg";
+    const path = resolve(uploadDirectory, `${photoId}.${extension}`);
+    if (request.method === "GET") {
+      try {
+        return new Response(await readUpload(path), {
+          headers: {
+            "content-type": String(photo.mime ?? "image/jpeg"),
+            "cache-control": "public, max-age=31536000, immutable",
+          },
+        });
+      } catch {
+        return json({ error: "Photo file not found." }, 404);
+      }
+    }
+    if (request.method === "DELETE") {
+      const user = await currentUser(request);
+      if (!user) return json({ error: "Authentication required." }, 401);
+      if (user.role !== "curator" && user.role !== "senior_curator")
+        return json({ error: "Curator access required." }, 403);
+      entity.photos = (entity.photos as Record<string, unknown>[]).filter(
+        (item) => item.id !== photoId,
+      );
+      await saveDatabase(database);
+      await unlink(path).catch(() => undefined);
+      return json({ ok: true });
+    }
+  }
+  return json({ error: "Photo not found." }, 404);
 }
 
 export async function handleApi(request: Request): Promise<Response> {
@@ -38,37 +313,71 @@ export async function handleApi(request: Request): Promise<Response> {
   if (url.pathname === "/api/auth/register" && request.method === "POST") {
     const data = await body(request);
     const name = String(data.name ?? "").trim();
-    const email = String(data.email ?? "").trim().toLowerCase();
+    const email = String(data.email ?? "")
+      .trim()
+      .toLowerCase();
     const password = String(data.password ?? "");
     if (name.length < 2 || !/^\S+@\S+\.\S+$/.test(email) || password.length < 8)
-      return json({ error: "Enter a name, a valid email and a password of at least 8 characters." }, 400);
+      return json(
+        { error: "Enter a name, a valid email and a password of at least 8 characters." },
+        400,
+      );
     const database = await readDatabase();
-    if (database.users.some((user) => user.email === email)) return json({ error: "An account with this email already exists." }, 409);
-    const role = database.users.length === 0 ? "senior_curator" as const : "curator" as const;
-    const user = { id: crypto.randomUUID(), name, email, passwordHash: hashPassword(password), role, createdAt: new Date().toISOString() };
+    if (database.users.some((user) => user.email === email))
+      return json({ error: "An account with this email already exists." }, 409);
+    const role = database.users.length === 0 ? ("senior_curator" as const) : ("curator" as const);
+    const user = {
+      id: crypto.randomUUID(),
+      name,
+      email,
+      passwordHash: hashPassword(password),
+      role,
+      createdAt: new Date().toISOString(),
+    };
     const token = createToken();
     database.users.push(user);
-    database.sessions.push({ tokenHash: hashToken(token), userId: user.id, expiresAt: new Date(Date.now() + 604800000).toISOString() });
+    database.sessions.push({
+      tokenHash: hashToken(token),
+      userId: user.id,
+      expiresAt: new Date(Date.now() + 604800000).toISOString(),
+    });
     await saveDatabase(database);
-    return json({ user: { id: user.id, name, email, role } }, 201, { "set-cookie": sessionCookie(token) });
+    return json({ user: { id: user.id, name, email, role } }, 201, {
+      "set-cookie": sessionCookie(token),
+    });
   }
 
   if (url.pathname === "/api/auth/login" && request.method === "POST") {
     const data = await body(request);
-    const email = String(data.email ?? "").trim().toLowerCase();
+    const email = String(data.email ?? "")
+      .trim()
+      .toLowerCase();
     const database = await readDatabase();
     const user = database.users.find((item) => item.email === email);
-    if (!user || !verifyPassword(String(data.password ?? ""), user.passwordHash)) return json({ error: "Incorrect email or password." }, 401);
+    if (!user || !verifyPassword(String(data.password ?? ""), user.passwordHash))
+      return json({ error: "Incorrect email or password." }, 401);
     const token = createToken();
     database.sessions = database.sessions.filter((item) => Date.parse(item.expiresAt) > Date.now());
-    database.sessions.push({ tokenHash: hashToken(token), userId: user.id, expiresAt: new Date(Date.now() + 604800000).toISOString() });
+    database.sessions.push({
+      tokenHash: hashToken(token),
+      userId: user.id,
+      expiresAt: new Date(Date.now() + 604800000).toISOString(),
+    });
     await saveDatabase(database);
-    return json({ user: { id: user.id, name: user.name, email: user.email, role: user.role } }, 200, { "set-cookie": sessionCookie(token) });
+    return json(
+      { user: { id: user.id, name: user.name, email: user.email, role: user.role } },
+      200,
+      { "set-cookie": sessionCookie(token) },
+    );
   }
 
   if (url.pathname === "/api/auth/logout" && request.method === "POST") {
     const token = cookieValue(request);
-    if (token) { const database = await readDatabase(); database.sessions = database.sessions.filter((item) => item.tokenHash !== hashToken(token)); await saveDatabase(database); }
+    if (token) {
+      const database = await readDatabase();
+      database.sessions = database.sessions.filter((item) => item.tokenHash !== hashToken(token));
+      await saveDatabase(database);
+    }
     return json({ ok: true }, 200, { "set-cookie": sessionCookie("", 0) });
   }
 
@@ -77,26 +386,92 @@ export async function handleApi(request: Request): Promise<Response> {
     return user ? json({ user }) : json({ error: "Authentication required." }, 401);
   }
 
+  if (url.pathname === "/api/geocode" && request.method === "GET") {
+    const address = url.searchParams.get("address") ?? "";
+    if (!address.trim()) return json({ error: "Address is required." }, 400);
+
+    const geocode = await geocodeAddress(address);
+    if (!geocode) return json({ error: "Location could not be determined." }, 404);
+
+    return json(geocode);
+  }
+
+  const photoMatch = url.pathname.match(/^\/api\/photos\/([^/]+)$/);
+  const database = await readDatabase();
+  if (photoMatch) return handlePhotoRequest(request, decodeURIComponent(photoMatch[1]), database);
+  if (url.pathname === "/api/photos" && request.method === "POST")
+    return handlePhotoUpload(request, database);
+
+  const match = url.pathname.match(
+    /^\/api\/(museums|artworks|artists|exhibitions|events)(?:\/([^/]+))?$/,
+  );
+  if (!match) return json({ error: "Not found." }, 404);
+  const collection = match[1] as Collection | "museums";
+  const id = match[2] ? decodeURIComponent(match[2]) : undefined;
+  if (request.method === "GET" && !id) return json(database[collection]);
+  if (request.method === "GET" && id) {
+    const index = database[collection].findIndex((item) => item.id === id);
+    if (index < 0) return json({ error: "Item not found." }, 404);
+    return json(database[collection][index]);
+  }
+
   const user = await currentUser(request);
   if (!user) return json({ error: "Authentication required." }, 401);
-  const match = url.pathname.match(/^\/api\/(artworks|artists|exhibitions)(?:\/([^/]+))?$/);
-  if (!match) return json({ error: "Not found." }, 404);
-  const collection = match[1] as Collection;
-  const id = match[2] ? decodeURIComponent(match[2]) : undefined;
-  const database = await readDatabase();
 
-  if (request.method === "GET" && !id) return json(database[collection]);
   if (request.method === "POST" && !id) {
-    const item = await body(request); item.id = crypto.randomUUID(); database[collection].push(item); await saveDatabase(database); return json(item, 201);
+    const item = await body(request);
+    if (collection === "museums") {
+      await applyMuseumCoordinates(item);
+    }
+    if (collection === "events") {
+      const eventError = validateEvent(item);
+      if (eventError) return json({ error: eventError }, 400);
+      item.ageRestriction = normalizeAgeRestriction(item.ageRestriction);
+      try {
+        await applyEventCoordinates(item, database);
+      } catch (error) {
+        return json({ error: (error as Error).message }, 400);
+      }
+    }
+    item.photos = Array.isArray(item.photos) ? item.photos.slice(0, MAX_PHOTOS) : [];
+    item.createdAt ??= new Date().toISOString();
+    item.updatedAt ??= new Date().toISOString();
+    item.id = crypto.randomUUID();
+    database[collection].push(item);
+    await saveDatabase(database);
+    return json(item, 201);
   }
   const index = database[collection].findIndex((item) => item.id === id);
   if (index < 0) return json({ error: "Item not found." }, 404);
   if (request.method === "PUT" && id) {
-    const item = { ...await body(request), id }; database[collection][index] = item; await saveDatabase(database); return json(item);
+    const item: Record<string, unknown> = { ...(await body(request)), id };
+    if (collection === "museums") {
+      await applyMuseumCoordinates(item);
+    }
+    if (collection === "events") {
+      const eventError = validateEvent(item);
+      if (eventError) return json({ error: eventError }, 400);
+      item.ageRestriction = normalizeAgeRestriction(item.ageRestriction);
+      try {
+        await applyEventCoordinates(item, database);
+      } catch (error) {
+        return json({ error: (error as Error).message }, 400);
+      }
+    }
+    item.photos = Array.isArray(item.photos)
+      ? item.photos.slice(0, MAX_PHOTOS)
+      : (database[collection][index].photos ?? []);
+    item.updatedAt = new Date().toISOString();
+    database[collection][index] = item;
+    await saveDatabase(database);
+    return json(item);
   }
   if (request.method === "DELETE" && id) {
-    if (user.role !== "senior_curator") return json({ error: "Only a senior curator can delete catalogue items." }, 403);
-    database[collection].splice(index, 1); await saveDatabase(database); return json({ ok: true });
+    if (user.role !== "senior_curator")
+      return json({ error: "Only a senior curator can delete catalogue items." }, 403);
+    database[collection].splice(index, 1);
+    await saveDatabase(database);
+    return json({ ok: true });
   }
   return json({ error: "Method not allowed." }, 405);
 }
