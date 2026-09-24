@@ -8,6 +8,7 @@ import {
 } from "./database.server";
 import { mkdir, readFile as readUpload, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { StorageConflictError } from "./sqlite-storage.server";
 import { MAX_PHOTOS } from "../models/Photo";
 import { normalizeAgeRestriction } from "../models/Event";
 
@@ -259,7 +260,13 @@ async function handlePhotoUpload(
     mime: file.type,
   };
   entity.photos = [...photos, photo];
-  await saveDatabase(database);
+  try {
+    await saveDatabase(database);
+  } catch (error) {
+    // A rejected SQLite transaction must not leave an unreferenced upload behind.
+    await unlink(resolve(uploadDirectory, `${id}.${extension}`)).catch(() => undefined);
+    throw error;
+  }
   return json(photo, 201);
 }
 
@@ -307,6 +314,19 @@ async function handlePhotoRequest(
 }
 
 export async function handleApi(request: Request): Promise<Response> {
+  try {
+    return await handleApiRequest(request);
+  } catch (error) {
+    if (error instanceof StorageConflictError) return json({ error: error.message }, 409);
+    const code = (error as { code?: string })?.code;
+    if (code?.startsWith("SQLITE_CONSTRAINT")) {
+      return json({ error: "Invalid or conflicting record references or required fields." }, 400);
+    }
+    throw error;
+  }
+}
+
+async function handleApiRequest(request: Request): Promise<Response> {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/api/")) return new Response(null, { status: 404 });
 

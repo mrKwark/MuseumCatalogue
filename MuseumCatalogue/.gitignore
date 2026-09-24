@@ -21,6 +21,10 @@ dist-ssr
 data/museum.json
 data/*.tmp
 data/uploads/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
 
 # Wrangler / Cloudflare
 .wrangler/
