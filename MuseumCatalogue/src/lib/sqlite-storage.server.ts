@@ -4,6 +4,12 @@ import { dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Database } from "./database.server";
 import { seed } from "./database-seed.server";
+import {
+  DATABASE_VERSION,
+  userRoleColumn,
+  migrateVersionOne,
+  createAuthenticationTables,
+} from "./sqlite-migrations.server";
 
 // Identifiers below are fixed schema metadata, never request input.
 const reference = (table: string) =>
@@ -14,8 +20,8 @@ const schema = {
     id: "TEXT PRIMARY KEY NOT NULL",
     name: "TEXT NOT NULL",
     email: "TEXT NOT NULL UNIQUE COLLATE NOCASE",
-    passwordHash: "TEXT NOT NULL",
-    role: "TEXT NOT NULL CHECK (role IN ('curator', 'senior_curator'))",
+    passwordHash: "TEXT",
+    role: userRoleColumn,
     createdAt: "TEXT NOT NULL",
   },
   sessions: {
@@ -133,25 +139,34 @@ export class SQLiteStorage {
   }
 
   private initialize(legacyFile: string) {
-    this.db
-      .transaction(() => {
-        const version = this.db.pragma("user_version", { simple: true }) as number;
-        if (version > 1) throw new Error("Unsupported museum database schema version.");
-        if (version === 1) return; // Do not even read the JSON after a successful import.
-        for (const table of tables) {
-          const columns = Object.entries(schema[table]).map(([name, type]) => `"${name}" ${type}`);
-          this.db.exec(`CREATE TABLE IF NOT EXISTS ${table} (
+    // SQLite requires this switch outside the transaction when rebuilding users.
+    this.db.pragma("foreign_keys = OFF");
+    try {
+      this.db
+        .transaction(() => {
+          const version = this.db.pragma("user_version", { simple: true }) as number;
+          if (version > DATABASE_VERSION)
+            throw new Error("Unsupported museum database schema version.");
+          if (version === DATABASE_VERSION) return;
+          if (version === 1) {
+            migrateVersionOne(this.db);
+          } else {
+            for (const table of tables) {
+              const columns = Object.entries(schema[table]).map(
+                ([name, type]) => `"${name}" ${type}`,
+              );
+              this.db.exec(`CREATE TABLE IF NOT EXISTS ${table} (
           ${columns.join(", ")}, position INTEGER NOT NULL, extraJson TEXT NOT NULL DEFAULT '{}'
         )`);
-          for (const [name, type] of Object.entries(schema[table])) {
-            if (type.includes("REFERENCES")) {
-              this.db.exec(
-                `CREATE INDEX IF NOT EXISTS idx_${table}_${name} ON ${table}("${name}")`,
-              );
+              for (const [name, type] of Object.entries(schema[table])) {
+                if (type.includes("REFERENCES")) {
+                  this.db.exec(
+                    `CREATE INDEX IF NOT EXISTS idx_${table}_${name} ON ${table}("${name}")`,
+                  );
+                }
+              }
             }
-          }
-        }
-        this.db.exec(`CREATE TABLE IF NOT EXISTS photos (
+            this.db.exec(`CREATE TABLE IF NOT EXISTS photos (
         id TEXT PRIMARY KEY NOT NULL, url TEXT NOT NULL, alt TEXT, createdAt TEXT, mime TEXT,
         museumId TEXT REFERENCES museums(id) ON DELETE CASCADE,
         artistId TEXT REFERENCES artists(id) ON DELETE CASCADE,
@@ -162,22 +177,29 @@ export class SQLiteStorage {
         CHECK ((museumId IS NOT NULL) + (artistId IS NOT NULL) + (exhibitionId IS NOT NULL)
           + (artworkId IS NOT NULL) + (eventId IS NOT NULL) = 1)
       )`);
-        for (const owner of Object.values(owners)) {
-          this.db.exec(`CREATE INDEX IF NOT EXISTS idx_photos_${owner} ON photos(${owner})`);
-        }
-        const occupied = [...tables, "photos"].some((table) =>
-          this.db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get(),
-        );
-        if (!occupied) {
-          const imported = this.loadLegacy(legacyFile);
-          for (const table of tables) {
-            records(imported, table).forEach((row, index) => this.writeRow(table, row, index));
+            for (const owner of Object.values(owners)) {
+              this.db.exec(`CREATE INDEX IF NOT EXISTS idx_photos_${owner} ON photos(${owner})`);
+            }
+            const occupied = [...tables, "photos"].some((table) =>
+              this.db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get(),
+            );
+            if (!occupied) {
+              const imported = this.loadLegacy(legacyFile);
+              for (const table of tables) {
+                records(imported, table).forEach((row, index) => this.writeRow(table, row, index));
+              }
+            }
           }
-        }
-        // Committed together with schema and data; a failed import remains retryable.
-        this.db.pragma("user_version = 1");
-      })
-      .immediate();
+          createAuthenticationTables(this.db);
+          if ((this.db.pragma("foreign_key_check") as unknown[]).length > 0)
+            throw new Error("FOREIGN KEY violations; database migration was rolled back.");
+          // Schema, imported records and version are committed together.
+          this.db.pragma(`user_version = ${DATABASE_VERSION}`);
+        })
+        .immediate();
+    } finally {
+      this.db.pragma("foreign_keys = ON");
+    }
   }
 
   private loadLegacy(path: string): Database {
@@ -210,8 +232,8 @@ export class SQLiteStorage {
       }
       (result[table] as RecordData[]) = rows;
     }
-    result.users.forEach((user, index) => {
-      user.role ??= index === 0 ? "senior_curator" : "curator";
+    result.users.forEach((user) => {
+      user.role ??= "registered_user";
     });
     return result;
   }
@@ -275,7 +297,7 @@ export class SQLiteStorage {
   private decode(row: RecordData, columns: string[]): RecordData {
     const result = JSON.parse(String(row.extraJson)) as RecordData;
     for (const field of columns) {
-      if (row[field] !== null) result[field] = row[field];
+      if (row[field] !== null || field === "passwordHash") result[field] = row[field];
     }
     return result;
   }
@@ -311,13 +333,14 @@ export class SQLiteStorage {
     return result;
   }
 
-  save(database: Database): void {
+  save(database: Database, authorize?: (current: Database) => void): void {
     const previous = this.snapshots.get(database);
     if (!previous) throw new Error("saveDatabase requires a snapshot from readDatabase.");
     this.db
       .transaction(() => {
         const current = this.readRows();
-        // Two simultaneous first registrations must not both become senior curators.
+        authorize?.(current);
+        // Reject stale user snapshots, including simultaneous registrations.
         if (
           !isDeepStrictEqual(database.users, previous.users) &&
           !isDeepStrictEqual(current.users, previous.users)
@@ -355,6 +378,11 @@ export class SQLiteStorage {
     // Keep the caller's baseline, so a later save cannot undo concurrent changes
     // the caller has never read. FK cascades will produce a conflict if necessary.
     this.snapshots.set(database, structuredClone(database));
+  }
+
+  transaction<T>(operation: (db: SQLite.Database) => T, write = false): T {
+    const transaction = this.db.transaction(() => operation(this.db));
+    return write ? transaction.immediate() : transaction.deferred();
   }
 
   close(): void {

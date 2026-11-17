@@ -27,12 +27,16 @@ function About() {
         <h3 className="text-xl font-semibold">Purpose</h3>
         <p className="leading-relaxed">
           Museum Catalogue was developed as a final project for the Object-Oriented Development
-          module. It allows registered curators to manage artworks, artists and exhibitions through
-          one catalogue shared by every user.
+          module. It allows curators to manage artworks, artists and exhibitions through one
+          catalogue shared by every user.
         </p>
       </section>
 
       <section className="grid gap-4 md:grid-cols-2">
+        <RoleCard
+          title="Guest / Registered User"
+          description="Can browse the catalogue and photos. Every new account starts as Registered User without editing permissions."
+        />
         <RoleCard
           title="Curator"
           description="Can browse the complete catalogue and add or edit artworks, artists and exhibitions."
@@ -48,8 +52,14 @@ function About() {
         <ul className="list-disc space-y-2 pl-5 text-sm leading-relaxed text-muted-foreground">
           <li>Passwords are salted and hashed with Node.js scrypt.</li>
           <li>Seven-day sessions use secure random tokens stored in HttpOnly cookies.</li>
-          <li>Every catalogue API operation requires an authenticated account.</li>
-          <li>Delete permission is verified on the server, not only in the interface.</li>
+          <li>
+            Catalogue browsing is public. Changes require an authenticated account with the
+            appropriate permissions.
+          </li>
+          <li>
+            Permissions are verified on the server. Registration never grants curator or
+            administrator privileges.
+          </li>
         </ul>
       </section>
 

@@ -25,6 +25,7 @@ export const Route = createFileRoute("/")({
 });
 
 function Dashboard() {
+  const [error, setError] = useState("");
   const [museums, setMuseums] = useState<Museum[]>([]);
   const [artworks, setArtworks] = useState<Artwork[]>([]);
   const [artists, setArtists] = useState<Artist[]>([]);
@@ -44,20 +45,27 @@ function Dashboard() {
       MuseumStorageService.getArtists(),
       MuseumStorageService.getExhibitions(),
       MuseumStorageService.getEvents(),
-    ]).then(([museumItems, artworkItems, artistItems, exhibitionItems, eventItems]) => {
-      setMuseums(museumItems);
-      setArtworks(artworkItems);
-      setArtists(artistItems);
-      setExhibitions(exhibitionItems);
-      setEvents(eventItems);
-    });
+    ])
+      .then(([museumItems, artworkItems, artistItems, exhibitionItems, eventItems]) => {
+        setMuseums(museumItems);
+        setArtworks(artworkItems);
+        setArtists(artistItems);
+        setExhibitions(exhibitionItems);
+        setEvents(eventItems);
+      })
+      .catch((reason) =>
+        setError(reason instanceof Error ? reason.message : "The dashboard could not be loaded."),
+      );
   }, []);
 
   // Group artworks by category
-  const byCategory = artworks.reduce<Record<string, number>>((acc, a) => {
-    acc[a.category] = (acc[a.category] ?? 0) + 1;
-    return acc;
-  }, {});
+  const byCategory = artworks.reduce<Record<string, number>>(
+    (acc, a) => {
+      acc[a.category] = (acc[a.category] ?? 0) + 1;
+      return acc;
+    },
+    Object.create(null) as Record<string, number>,
+  );
 
   const nearbyMuseums = userLocation
     ? museums
@@ -90,6 +98,11 @@ function Dashboard() {
 
   return (
     <div className="space-y-8">
+      {error && (
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+      )}
       <header>
         <h2 className="text-3xl font-bold">Dashboard</h2>
         <p className="text-muted-foreground mt-1">Overview of the museum collection.</p>

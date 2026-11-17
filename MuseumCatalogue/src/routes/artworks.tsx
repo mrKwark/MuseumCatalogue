@@ -1,3 +1,4 @@
+import { hasPermission } from "../lib/permissions";
 import { createFileRoute, Link, Outlet, useLocation } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { Artwork } from "../models/Artwork";
@@ -43,7 +44,7 @@ const empty: FormState = {
 function ArtworksPage() {
   const location = useLocation();
   const user = useAuth();
-  const canManage = user.role === "curator" || user.role === "senior_curator";
+  const canManage = hasPermission(user.role, "catalogue.update");
   const [items, setItems] = useState<Artwork[]>([]);
   const [artists, setArtists] = useState<Artist[]>([]);
   const [exhibitions, setExhibitions] = useState<Exhibition[]>([]);
@@ -80,7 +81,6 @@ function ArtworksPage() {
 
   const visible = useMemo(
     () => MuseumStorageService.searchArtworks(items, search || undefined, filterCat || undefined),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [search, filterCat, items],
   );
 
@@ -335,7 +335,7 @@ function ArtworksPage() {
                     Edit
                   </button>
                 )}
-                {user.role === "senior_curator" && (
+                {hasPermission(user.role, "catalogue.delete") && (
                   <button
                     onClick={() => remove(a.id)}
                     className="px-3 py-1 rounded bg-destructive text-destructive-foreground text-xs"

@@ -8,7 +8,16 @@ import type { BaseMuseumItem } from "../models/BaseMuseumItem";
 
 type CollectionName = "museums" | "artworks" | "artists" | "exhibitions" | "events";
 
-async function api<T>(path: string, options?: RequestInit): Promise<T> {
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const headers =
     options?.body instanceof FormData
       ? options?.headers
@@ -18,7 +27,15 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
     headers,
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error ?? "The server could not complete the request.");
+  if (!response.ok) {
+    if (
+      path !== "/auth/me" &&
+      (response.status === 401 || response.status === 403) &&
+      typeof window !== "undefined"
+    )
+      window.dispatchEvent(new window.Event("museum-auth-refresh"));
+    throw new ApiError(response.status, data.error ?? "The server could not complete the request.");
+  }
   return data as T;
 }
 
@@ -222,11 +239,11 @@ export class MuseumStorageService {
   }
 }
 
-export type AuthRole = "guest" | "curator" | "senior_curator";
+export type AuthRole = import("../lib/permissions").AuthRole;
 export type AuthUser = { id: string | null; name: string; email: string; role: AuthRole };
 export const AuthService = {
   async me() {
-    return (await api<{ user: AuthUser }>("/auth/me")).user;
+    return (await api<{ user: AuthUser }>("/auth/me", { cache: "no-store" })).user;
   },
   async register(name: string, email: string, password: string) {
     return (

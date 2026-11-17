@@ -1,5 +1,6 @@
+import { hasPermission } from "../lib/permissions";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ageRestrictionLabel, Event } from "../models/Event";
 import { Museum } from "../models/Museum";
 import { MuseumStorageService } from "../services/MuseumStorageService";
@@ -16,13 +17,14 @@ export const Route = createFileRoute("/events/$eventId")({
 function EventDetailsPage() {
   const { eventId } = Route.useParams();
   const user = useAuth();
-  const canManage = user.role === "curator" || user.role === "senior_curator";
+  const canManage = hasPermission(user.role, "catalogue.update");
   const [event, setEvent] = useState<Event | null>(null);
   const [museum, setMuseum] = useState<Museum | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
-  async function load() {
+  const load = useCallback(async () => {
+    setError("");
     try {
       const [events, museums] = await Promise.all([
         MuseumStorageService.getEvents(),
@@ -38,10 +40,10 @@ function EventDetailsPage() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [eventId]);
   useEffect(() => {
     void load();
-  }, [eventId]);
+  }, [load]);
 
   if (loading) return <p className="text-muted-foreground">Loading event details...</p>;
   if (error) return <p className="text-destructive">{error}</p>;

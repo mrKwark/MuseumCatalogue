@@ -1,13 +1,15 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import type SQLite from "better-sqlite3";
+import { createHash, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { SQLiteStorage } from "./sqlite-storage.server";
 
-export type UserRole = "curator" | "senior_curator";
+import type { UserRole } from "./permissions";
+export type { UserRole } from "./permissions";
 export type User = {
   id: string;
   name: string;
   email: string;
-  passwordHash: string;
+  passwordHash: string | null;
   role: UserRole;
   createdAt: string;
 };
@@ -36,21 +38,18 @@ export async function readDatabase(): Promise<Database> {
   return getStorage().read();
 }
 
-export async function saveDatabase(database: Database): Promise<void> {
-  getStorage().save(database);
+export async function saveDatabase(
+  database: Database,
+  authorize?: (current: Database) => void,
+): Promise<void> {
+  getStorage().save(database, authorize);
 }
 
-export function hashPassword(password: string, salt = randomBytes(16).toString("hex")): string {
-  return `${salt}:${scryptSync(password, salt, 64).toString("hex")}`;
+export function withSqlTransaction<T>(operation: (db: SQLite.Database) => T, write = false): T {
+  return getStorage().transaction(operation, write);
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
-  const [salt, expected] = stored.split(":");
-  if (!salt || !expected) return false;
-  const actual = scryptSync(password, salt, 64);
-  const expectedBuffer = Buffer.from(expected, "hex");
-  return actual.length === expectedBuffer.length && timingSafeEqual(actual, expectedBuffer);
-}
+export { hashPassword, verifyPassword } from "./password.server.mjs";
 
 export const createToken = () => randomBytes(32).toString("base64url");
 export const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");

@@ -64,6 +64,7 @@ test("imports actual legacy records/IDs once, retains source, restart never read
     ],
     { env: { ...process.env, TEST_DB: f.file, TEST_JSON: f.legacy }, encoding: "utf8" },
   );
+  assert.ifError(child.error);
   assert.equal(child.status, 0, child.stderr);
 });
 
@@ -196,7 +197,7 @@ test("existing auth hashes, sessions and legacy roles survive import", async () 
   assert.ok(data.users[0].passwordHash === passwordHash);
   assert.ok(data.sessions[0].tokenHash === tokenHash);
   assert.ok(verifyPassword("test-only-password", data.users[0].passwordHash));
-  assert.equal(data.users[0].role, "senior_curator");
+  assert.equal(data.users[0].role, "registered_user");
   store.close();
 });
 
@@ -205,9 +206,11 @@ test("API: Guest/auth/roles, all entity CRUD, Events, photo upload/read/delete, 
   process.env.MUSEUM_DB_FILE = f.file;
   process.env.MUSEUM_DATA_FILE = f.legacy;
   process.env.MUSEUM_UPLOAD_DIR = join(scratch, "uploads");
+  process.env.MUSEUM_APP_ORIGIN = "http://localhost";
+  process.env.GOOGLE_MAPS_API_KEY = "";
   const { handleApi } = await import("../src/lib/api.server.ts");
   async function api(path, method = "GET", body, cookie) {
-    const headers = {};
+    const headers = { origin: "http://localhost" };
     if (cookie) headers.cookie = cookie;
     if (body && !(body instanceof FormData)) headers["content-type"] = "application/json";
     return handleApi(
@@ -235,7 +238,8 @@ test("API: Guest/auth/roles, all entity CRUD, Events, photo upload/read/delete, 
     password: "test-password",
   });
   assert.equal(admin.status, 201);
-  assert.equal((await admin.json()).user.role, "senior_curator");
+  const seniorUser = (await admin.json()).user;
+  assert.equal(seniorUser.role, "registered_user");
   const adminCookie = admin.headers.get("set-cookie").split(";")[0];
   const curator = await api("/auth/register", "POST", {
     name: "Curator",
@@ -243,7 +247,14 @@ test("API: Guest/auth/roles, all entity CRUD, Events, photo upload/read/delete, 
     password: "test-password",
   });
   assert.equal(curator.status, 201);
-  assert.equal((await curator.json()).user.role, "curator");
+  const curatorUser = (await curator.json()).user;
+  assert.equal(curatorUser.role, "registered_user");
+  // Privileged CRUD actors are fixtures, never a side effect of registration.
+  const { readDatabase, saveDatabase } = await import("../src/lib/database.server.ts");
+  const actors = await readDatabase();
+  actors.users.find((user) => user.id === seniorUser.id).role = "senior_curator";
+  actors.users.find((user) => user.id === curatorUser.id).role = "curator";
+  await saveDatabase(actors);
   const cookie = curator.headers.get("set-cookie").split(";")[0];
   assert.equal(
     (await api("/auth/login", "POST", { email: "curator@example.test", password: "wrong" })).status,
@@ -271,7 +282,7 @@ test("API: Guest/auth/roles, all entity CRUD, Events, photo upload/read/delete, 
       item.address = "";
       item.city = "";
       item.country = "";
-      item.location = "";
+      item.location = "Test location";
     }
     const response = await api(`/${collection}`, "POST", item, cookie);
     assert.equal(response.status, 201, collection);
@@ -367,6 +378,21 @@ test("API: Guest/auth/roles, all entity CRUD, Events, photo upload/read/delete, 
   }
   assert.equal((await api("/auth/logout", "POST", undefined, cookie)).status, 200);
   assert.equal((await api("/auth/me", "GET", undefined, cookie)).status, 401);
+  const passwordless = await readDatabase();
+  passwordless.users.push({
+    id: "passwordless",
+    name: "Google Only",
+    email: "google@example.test",
+    passwordHash: null,
+    role: "registered_user",
+    createdAt: "2026-01-01",
+  });
+  await saveDatabase(passwordless);
+  assert.equal(
+    (await api("/auth/login", "POST", { email: "google@example.test", password: "anything" }))
+      .status,
+    401,
+  );
   assert.equal(readFileSync(f.legacy, "utf8"), JSON.stringify(seed));
 });
 
@@ -378,7 +404,7 @@ test("fresh installation without legacy file uses bundled seed only once", () =>
   store.close();
 });
 
-test("concurrent first registrations cannot grant two senior roles", async () => {
+test("concurrent user snapshots reject stale writes", async () => {
   const { hashPassword } = await import("../src/lib/database.server.ts");
   const f = fixture();
   const store = f.open();
@@ -390,7 +416,7 @@ test("concurrent first registrations cannot grant two senior roles", async () =>
     name: "First",
     email: "first@example.test",
     passwordHash,
-    role: "senior_curator",
+    role: "registered_user",
     createdAt: "2026-01-01",
   });
   b.users.push({
@@ -398,7 +424,7 @@ test("concurrent first registrations cannot grant two senior roles", async () =>
     name: "Second",
     email: "second@example.test",
     passwordHash,
-    role: "senior_curator",
+    role: "registered_user",
     createdAt: "2026-01-01",
   });
   store.save(a);
@@ -412,4 +438,223 @@ test("duplicate legacy IDs abort instead of silently overwriting records", () =>
   input.museums.push({ ...input.museums[0], name: "Duplicate" });
   const f = fixture(input);
   assert.throws(f.open, /Duplicate identifier in legacy museums/);
+});
+
+// Build an independent v1 users/sessions fixture over the unchanged catalogue schema.
+function versionOneFixture() {
+  const input = structuredClone(seed);
+  input.users = ["curator", "senior_curator"].map((role, index) => ({
+    id: `legacy-${index}`,
+    name: `Legacy ${index}`,
+    email: `legacy${index}@example.test`,
+    passwordHash: "preserved-salt:preserved-hash",
+    role,
+    createdAt: "2026-01-01",
+    custom: { retained: true },
+  }));
+  input.sessions = [
+    { tokenHash: "retained-token-hash", userId: "legacy-0", expiresAt: "2099-01-01" },
+  ];
+  const f = fixture(input);
+  f.open().close();
+  const db = new SQLite(f.file);
+  db.pragma("foreign_keys = OFF");
+  db.exec(`DROP TABLE oauth_accounts; DROP TABLE oauth_attempts; DROP TABLE audit_log;
+    CREATE TABLE users_v1 (
+      id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE, passwordHash TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('curator', 'senior_curator')),
+      createdAt TEXT NOT NULL, position INTEGER NOT NULL, extraJson TEXT NOT NULL DEFAULT '{}');
+    INSERT INTO users_v1 SELECT * FROM users;
+    DROP TABLE users; ALTER TABLE users_v1 RENAME TO users;
+    CREATE INDEX idx_test_users_name ON users(name);
+    PRAGMA user_version = 1;`);
+  db.close();
+  return f;
+}
+
+const rawTables = (db) =>
+  Object.fromEntries(
+    ["users", "sessions", "museums", "artists", "exhibitions", "artworks", "events", "photos"].map(
+      (table) => [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()],
+    ),
+  );
+
+test("v1 to v2 preserves every existing column, role, session and user index; reopen is idempotent", () => {
+  const f = versionOneFixture();
+  let db = new SQLite(f.file);
+  const before = rawTables(db);
+  assert.equal(before.sessions.length, 1);
+  db.close();
+  writeFileSync(f.legacy, "invalid JSON must not be read during migration");
+  let store = f.open();
+  db = new SQLite(f.file);
+  assert.deepEqual(rawTables(db), before);
+  assert.equal(db.pragma("user_version", { simple: true }), 2);
+  assert.deepEqual(db.pragma("foreign_key_check"), []);
+  assert.equal(db.pragma("integrity_check", { simple: true }), "ok");
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name='idx_test_users_name'").get());
+  const schema = db.prepare("SELECT name, sql FROM sqlite_master ORDER BY name").all();
+  store.close();
+  store = f.open();
+  assert.deepEqual(db.prepare("SELECT name, sql FROM sqlite_master ORDER BY name").all(), schema);
+  assert.deepEqual(rawTables(db), before);
+  db.close();
+  store.close();
+});
+
+test("v1 migration failure rolls back users rebuild, new tables and version; retry succeeds", () => {
+  const f = versionOneFixture();
+  let db = new SQLite(f.file);
+  db.exec("CREATE TABLE oauth_attempts (collision TEXT)");
+  const before = rawTables(db);
+  const schema = db.prepare("SELECT name, sql FROM sqlite_master ORDER BY name").all();
+  db.close();
+  assert.throws(f.open, /already exists/);
+  db = new SQLite(f.file);
+  assert.equal(db.pragma("user_version", { simple: true }), 1);
+  assert.deepEqual(rawTables(db), before);
+  assert.deepEqual(db.prepare("SELECT name, sql FROM sqlite_master ORDER BY name").all(), schema);
+  db.exec("DROP TABLE oauth_attempts");
+  db.close();
+  const store = f.open();
+  store.close();
+});
+
+test("v2 supports four roles and passwordless round trips, rejects Guest and invalid roles", async () => {
+  const { verifyPassword } = await import("../src/lib/database.server.ts");
+  const f = fixture();
+  const store = f.open();
+  const data = store.read();
+  for (const role of ["registered_user", "curator", "senior_curator", "administrator"]) {
+    data.users.push({
+      id: role,
+      name: role,
+      email: `${role}@example.test`,
+      passwordHash: null,
+      role,
+      createdAt: "2026-01-01",
+    });
+  }
+  store.save(data);
+  assert.ok(store.read().users.every((user) => user.passwordHash === null));
+  assert.equal(verifyPassword("anything", null), false);
+  const edit = store.read();
+  edit.museums[0].name = "Passwordless users survive unrelated saves";
+  store.save(edit);
+  assert.ok(store.read().users.every((user) => user.passwordHash === null));
+  for (const role of ["guest", "invalid"]) {
+    const invalid = store.read();
+    invalid.users[0].role = role;
+    assert.throws(() => store.save(invalid), /CHECK/);
+  }
+  const db = new SQLite(f.file);
+  assert.throws(
+    () =>
+      db
+        .prepare("UPDATE users SET email=? WHERE id=?")
+        .run("CURATOR@EXAMPLE.TEST", "administrator"),
+    /UNIQUE/,
+  );
+  db.close();
+  store.close();
+});
+
+test("v2 OAuth constraints, user cascades, audit retention and snapshot compatibility", () => {
+  const f = versionOneFixture();
+  const store = f.open();
+  const db = new SQLite(f.file);
+  db.pragma("foreign_keys = ON");
+  const account = db.prepare("INSERT INTO oauth_accounts VALUES (?, ?, ?, ?, ?)");
+  account.run("account", "legacy-0", "google", "subject", "2026-01-01");
+  assert.throws(
+    () => account.run("duplicate", "legacy-1", "google", "subject", "2026-01-01"),
+    /UNIQUE/,
+  );
+  assert.throws(
+    () => account.run("orphan", "missing", "google", "other", "2026-01-01"),
+    /FOREIGN KEY/,
+  );
+  const attempt = db.prepare(`INSERT INTO oauth_attempts
+    (stateHash,nonce,codeVerifier,browserBindingHash,provider,purpose,userId,createdAt,expiresAt)
+    VALUES (?,?,?,?,?,?,?,?,?)`);
+  attempt.run(
+    "state-hash",
+    "nonce",
+    "verifier",
+    "binding-hash",
+    "google",
+    "link",
+    "legacy-0",
+    "2026-01-01",
+    "2026-01-02",
+  );
+  assert.throws(
+    () => attempt.run("state-hash", "n", "v", "b", "google", "login", null, "a", "b"),
+    /UNIQUE/,
+  );
+  assert.throws(
+    () => attempt.run("unbound", "n", "v", "b", "google", "link", null, "a", "b"),
+    /CHECK/,
+  );
+  db.prepare("UPDATE oauth_attempts SET consumedAt=? WHERE stateHash=?").run(
+    "2026-01-01",
+    "state-hash",
+  );
+  db.prepare("INSERT INTO audit_log VALUES (?,?,?,?,?,?)").run(
+    "audit",
+    "legacy-0",
+    "legacy-0",
+    "test",
+    "{}",
+    "2026-01-01",
+  );
+  assert.throws(() => db.prepare("UPDATE audit_log SET detailsJson='invalid'").run(), /CHECK/);
+  const data = store.read();
+  data.museums[0].name = "Existing snapshot API still works";
+  store.save(data);
+  for (const table of ["oauth_accounts", "oauth_attempts", "audit_log"]) {
+    assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 1);
+  }
+  db.prepare("DELETE FROM users WHERE id=?").run("legacy-0");
+  for (const table of ["sessions", "oauth_accounts", "oauth_attempts"]) {
+    assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0);
+  }
+  const audit = db.prepare("SELECT * FROM audit_log").get();
+  assert.equal(audit.actorUserId, null);
+  assert.equal(audit.targetUserId, null);
+  assert.deepEqual(db.pragma("foreign_key_check"), []);
+  db.close();
+  store.close();
+});
+
+test("future schema versions are rejected without changing data or version", () => {
+  const f = versionOneFixture();
+  let db = new SQLite(f.file);
+  db.pragma("user_version = 3");
+  const before = rawTables(db);
+  db.close();
+  assert.throws(f.open, /Unsupported/);
+  db = new SQLite(f.file);
+  assert.equal(db.pragma("user_version", { simple: true }), 3);
+  assert.deepEqual(rawTables(db), before);
+  db.close();
+});
+
+test("foreign key violations in v1 abort migration without discarding orphaned sessions", () => {
+  const f = versionOneFixture();
+  let db = new SQLite(f.file);
+  db.pragma("foreign_keys = OFF");
+  db.prepare("UPDATE sessions SET userId=?").run("missing-user");
+  const before = rawTables(db);
+  db.close();
+  assert.throws(f.open, /FOREIGN KEY/);
+  db = new SQLite(f.file);
+  assert.equal(db.pragma("user_version", { simple: true }), 1);
+  assert.deepEqual(rawTables(db), before);
+  assert.equal(
+    db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='oauth_accounts'").get().n,
+    0,
+  );
+  db.close();
 });

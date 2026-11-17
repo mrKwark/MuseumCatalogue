@@ -1,5 +1,6 @@
+import { hasPermission } from "../lib/permissions";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Artwork } from "../models/Artwork";
 import { MuseumStorageService } from "../services/MuseumStorageService";
 import { PhotoGallery, PhotoManager } from "../components/PhotoGallery";
@@ -14,12 +15,13 @@ export const Route = createFileRoute("/artworks/$artworkId")({
 function ArtworkDetailsPage() {
   const { artworkId } = Route.useParams();
   const user = useAuth();
-  const canManage = user.role === "curator" || user.role === "senior_curator";
+  const canManage = hasPermission(user.role, "catalogue.update");
   const [item, setItem] = useState<Artwork | null>(null);
   const [artist, setArtist] = useState<Artist | null>(null);
   const [museum, setMuseum] = useState<Museum | null>(null);
   const [error, setError] = useState("");
-  async function load() {
+  const load = useCallback(async () => {
+    setError("");
     try {
       const [artworks, artists, museums] = await Promise.all([
         MuseumStorageService.getArtworks(),
@@ -41,10 +43,10 @@ function ArtworkDetailsPage() {
     } catch (reason) {
       setError((reason as Error).message);
     }
-  }
+  }, [artworkId]);
   useEffect(() => {
     void load();
-  }, [artworkId]);
+  }, [load]);
   if (error) return <p className="text-destructive">{error}</p>;
   if (!item)
     return <p className="text-muted-foreground">Loading artwork details or artwork not found.</p>;

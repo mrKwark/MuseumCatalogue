@@ -1,3 +1,5 @@
+import { GoogleSignInButton, GoogleAccountLink, GoogleOAuthNotice } from "../components/GoogleAuth";
+import { hasPermission, roleLabels } from "../lib/permissions";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   Outlet,
@@ -6,10 +8,11 @@ import {
   useRouter,
   HeadContent,
   Scripts,
+  type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { AuthService, type AuthUser } from "../services/MuseumStorageService";
-import { AuthContext } from "../lib/auth";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ApiError, AuthService, type AuthUser } from "../services/MuseumStorageService";
+import { AuthContext, AuthRefreshContext, guestUser } from "../lib/auth";
 import { LocationProvider } from "../lib/location";
 
 import appCss from "../styles.css?url";
@@ -36,7 +39,7 @@ function NotFoundComponent() {
   );
 }
 
-function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
+function ErrorComponent({ error, reset }: ErrorComponentProps) {
   console.error(error);
   const router = useRouter();
 
@@ -145,6 +148,18 @@ function Sidebar({
             {item.label}
           </Link>
         ))}
+        {hasPermission(user.role, "users.read") && (
+          <Link
+            to="/admin/users"
+            className="px-3 py-2 rounded-md text-sm font-medium hover:bg-sidebar-accent"
+            activeProps={{
+              className:
+                "px-3 py-2 rounded-md text-sm font-medium bg-sidebar-primary text-sidebar-primary-foreground",
+            }}
+          >
+            Administration
+          </Link>
+        )}
       </nav>
       <div className="mx-3 mb-6 border-t border-sidebar-border pt-4">
         {isGuest ? (
@@ -161,16 +176,15 @@ function Sidebar({
               onClick={onRegister}
               className="mt-2 w-full rounded-md bg-primary px-3 py-2 text-left text-sm font-medium text-primary-foreground hover:opacity-90"
             >
-              Register as Curator
+              Register
             </button>
           </>
         ) : (
           <>
             <p className="px-3 text-sm font-medium">{user.name}</p>
             <p className="px-3 text-xs text-muted-foreground truncate">{user.email}</p>
-            <p className="px-3 mt-1 text-xs text-muted-foreground">
-              {user.role === "senior_curator" ? "Senior curator" : "Curator"}
-            </p>
+            <p className="px-3 mt-1 text-xs text-muted-foreground">{roleLabels[user.role]}</p>
+            <GoogleAccountLink key={user.id} />
             <button
               onClick={onLogout}
               className="mt-3 w-full rounded-md border border-sidebar-border px-3 py-2 text-left text-sm hover:bg-sidebar-accent"
@@ -190,12 +204,58 @@ function RootComponent() {
   const [checking, setChecking] = useState(true);
   const [authMode, setAuthMode] = useState<"signin" | "register" | null>(null);
 
-  useEffect(() => {
-    void AuthService.me()
-      .then(setUser)
-      .catch(() => setUser({ id: null, name: "Guest", email: "", role: "guest" }))
-      .finally(() => setChecking(false));
+  const authSequence = useRef(0);
+  const invalidateAuth = useCallback(() => {
+    authSequence.current++;
   }, []);
+  const refreshAuth = useCallback(async () => {
+    const sequence = ++authSequence.current;
+    try {
+      const next = await AuthService.me();
+      if (sequence === authSequence.current) setUser(next);
+    } catch (error) {
+      if (sequence === authSequence.current && error instanceof ApiError && error.status === 401) {
+        setUser(guestUser);
+        queryClient.clear();
+      }
+    } finally {
+      if (sequence === authSequence.current) setChecking(false);
+    }
+  }, [queryClient]);
+  useEffect(() => {
+    queryClient.clear();
+  }, [queryClient, user.id, user.role]);
+  useEffect(() => {
+    void refreshAuth();
+    const refresh = () => {
+      if (document.visibilityState !== "hidden") void refreshAuth();
+    };
+    window.addEventListener("focus", refresh);
+    window.addEventListener("museum-auth-refresh", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    const interval = window.setInterval(refresh, 5000);
+    const channel =
+      typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("museum-auth") : null;
+    if (channel) channel.onmessage = refresh;
+    return () => {
+      invalidateAuth();
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("museum-auth-refresh", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      window.clearInterval(interval);
+      channel?.close();
+    };
+  }, [refreshAuth, invalidateAuth]);
+
+  useEffect(() => {
+    if (!user.id || typeof EventSource === "undefined") return;
+    const events = new EventSource("/api/auth/changes");
+    const refresh = () => {
+      void refreshAuth();
+    };
+    events.addEventListener("permissions", refresh);
+    return () => events.close();
+  }, [user.id, refreshAuth]);
 
   if (checking)
     return (
@@ -208,7 +268,8 @@ function RootComponent() {
     try {
       await AuthService.logout();
     } finally {
-      setUser({ id: null, name: "Guest", email: "", role: "guest" });
+      authSequence.current++;
+      setUser(guestUser);
       setAuthMode(null);
       queryClient.clear();
     }
@@ -216,35 +277,39 @@ function RootComponent() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <AuthContext.Provider value={user}>
-        <LocationProvider>
-          <div className="flex flex-col md:flex-row min-h-screen w-full bg-background">
-            <Sidebar
-              user={user}
-              onLogout={() => void logout()}
-              onSignIn={() => setAuthMode("signin")}
-              onRegister={() => setAuthMode("register")}
-            />
-            <main className="flex-1 p-6 md:p-10 max-w-6xl mx-auto w-full">
-              <Outlet />
-            </main>
-          </div>
-        </LocationProvider>
-        {authMode && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-            <div className="w-full max-w-md rounded-xl border border-border bg-background p-0 shadow-2xl">
-              <AuthScreen
-                mode={authMode}
-                onAuthenticated={(nextUser) => {
-                  setUser(nextUser);
-                  setAuthMode(null);
-                }}
-                onCancel={() => setAuthMode(null)}
+      <AuthRefreshContext.Provider value={refreshAuth}>
+        <AuthContext.Provider value={user}>
+          <LocationProvider>
+            <div className="flex flex-col md:flex-row min-h-screen w-full bg-background">
+              <Sidebar
+                user={user}
+                onLogout={() => void logout()}
+                onSignIn={() => setAuthMode("signin")}
+                onRegister={() => setAuthMode("register")}
               />
+              <main className="min-w-0 flex-1 p-6 md:p-10 max-w-6xl mx-auto w-full">
+                <GoogleOAuthNotice />
+                <Outlet />
+              </main>
             </div>
-          </div>
-        )}
-      </AuthContext.Provider>
+          </LocationProvider>
+          {authMode && (
+            <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4">
+              <div className="my-auto w-full max-w-md rounded-xl border border-border bg-background p-0 shadow-2xl">
+                <AuthScreen
+                  mode={authMode}
+                  onAuthenticated={(nextUser) => {
+                    authSequence.current++;
+                    setUser(nextUser);
+                    setAuthMode(null);
+                  }}
+                  onCancel={() => setAuthMode(null)}
+                />
+              </div>
+            </div>
+          )}
+        </AuthContext.Provider>
+      </AuthRefreshContext.Provider>
     </QueryClientProvider>
   );
 }
@@ -295,8 +360,8 @@ function AuthScreen({
             <h1 className="text-2xl font-bold">Museum Catalogue</h1>
             <p className="mt-2 text-sm text-muted-foreground">
               {registering
-                ? "Create a curator account."
-                : "Sign in to manage the shared collection."}
+                ? "Create a Registered User account with read-only catalogue access."
+                : "Sign in to your Museum Catalogue account."}
             </p>
           </div>
           {onCancel && (
@@ -333,7 +398,14 @@ function AuthScreen({
         </div>
         <form onSubmit={submit} className="mt-6 space-y-4">
           {registering && (
-            <AuthField label="Name" value={name} onChange={setName} autoComplete="name" />
+            <AuthField
+              label="Name"
+              value={name}
+              onChange={setName}
+              autoComplete="name"
+              minLength={2}
+              maxLength={200}
+            />
           )}
           <AuthField
             label="Email"
@@ -341,6 +413,7 @@ function AuthScreen({
             onChange={setEmail}
             type="email"
             autoComplete="email"
+            maxLength={registering ? 254 : undefined}
           />
           <AuthField
             label="Password"
@@ -348,9 +421,13 @@ function AuthScreen({
             onChange={setPassword}
             type="password"
             autoComplete={registering ? "new-password" : "current-password"}
+            minLength={registering ? 8 : undefined}
+            maxLength={registering ? 1024 : undefined}
           />
           {registering && (
-            <p className="text-xs text-muted-foreground">Use at least 8 characters.</p>
+            <p className="text-xs text-muted-foreground">
+              Use 8–1024 characters. New accounts cannot edit the catalogue.
+            </p>
           )}
           {error && (
             <p className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
@@ -364,6 +441,7 @@ function AuthScreen({
             {busy ? "Please wait…" : registering ? "Create account" : "Sign in"}
           </button>
         </form>
+        <GoogleSignInButton disabled={busy} />
       </section>
     </main>
   );
@@ -375,18 +453,24 @@ function AuthField({
   onChange,
   type = "text",
   autoComplete,
+  minLength,
+  maxLength,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   type?: string;
   autoComplete: string;
+  minLength?: number;
+  maxLength?: number;
 }) {
   return (
     <label className="block text-sm font-medium">
       {label}
       <input
         required
+        minLength={minLength}
+        maxLength={maxLength}
         type={type}
         value={value}
         onChange={(event) => onChange(event.target.value)}

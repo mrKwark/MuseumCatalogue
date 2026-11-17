@@ -1,3 +1,10 @@
+import { RequestError, jsonBody, limitedBytes, requireSameOrigin } from "./request-security.server";
+import { validateCatalogue } from "./catalogue-validation.server";
+import { handleGoogle, GoogleAuthError } from "./google-auth.server";
+import { enforceAuthLimit, AuthRateLimitError } from "./auth-rate-limit.server";
+import { getServerConfig } from "./config.server";
+import { authEvents } from "./auth-events.server";
+import { handleAdmin, AdminError } from "./admin.server";
 import {
   createToken,
   hashPassword,
@@ -12,45 +19,29 @@ import { StorageConflictError } from "./sqlite-storage.server";
 import { MAX_PHOTOS } from "../models/Photo";
 import { normalizeAgeRestriction } from "../models/Event";
 
-const COOKIE = "museum_session";
+import {
+  SESSION_COOKIE as COOKIE,
+  sessionToken as cookieValue,
+  currentUser,
+  requirePermission,
+  saveAuthorizedDatabase,
+  AccessError,
+} from "./auth.server";
 const collections = ["museums", "artworks", "artists", "exhibitions", "events"] as const;
 type Collection = (typeof collections)[number];
 
 const json = (body: unknown, status = 200, headers?: HeadersInit) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", ...headers },
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      ...headers,
+    },
   });
 
-function cookieValue(request: Request): string | undefined {
-  return request.headers
-    .get("cookie")
-    ?.split(";")
-    .map((value) => value.trim())
-    .find((value) => value.startsWith(`${COOKIE}=`))
-    ?.slice(COOKIE.length + 1);
-}
-
-async function currentUser(request: Request) {
-  const token = cookieValue(request);
-  if (!token) return null;
-  const database = await readDatabase();
-  const now = Date.now();
-  const session = database.sessions.find(
-    (item) => item.tokenHash === hashToken(token) && Date.parse(item.expiresAt) > now,
-  );
-  if (!session) return null;
-  const user = database.users.find((item) => item.id === session.userId);
-  return user ? { id: user.id, name: user.name, email: user.email, role: user.role } : null;
-}
-
-async function body(request: Request): Promise<Record<string, unknown>> {
-  try {
-    return (await request.json()) as Record<string, unknown>;
-  } catch {
-    throw new Error("Invalid JSON body");
-  }
-}
+const body = jsonBody;
 
 function sessionCookie(token: string, maxAge = 60 * 60 * 24 * 7) {
   return `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${process.env.NODE_ENV === "production" ? "; Secure" : ""}`;
@@ -107,8 +98,10 @@ async function geocodeAddress(rawAddress: string): Promise<{
   const address = rawAddress.trim();
   if (!address) return null;
 
+  if (address.length > 500) throw new RequestError(400, "Address is too long.");
   const apiKey = getGoogleMapsApiKey();
   if (!apiKey) return null;
+  enforceAuthLimit("service:geocode", 60);
 
   try {
     const requestUrl = `https://maps.googleapis.com/maps/api/geocode/json?${new URLSearchParams({
@@ -118,6 +111,8 @@ async function geocodeAddress(rawAddress: string): Promise<{
 
     const response = await fetch(requestUrl, {
       headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(5000),
+      redirect: "error",
     });
 
     if (!response.ok) return null;
@@ -212,25 +207,60 @@ function photoCollection(value: string): Collection | null {
 }
 
 function isValidImageBytes(mime: string, bytes: Uint8Array) {
-  if (mime === "image/jpeg") return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (mime === "image/jpeg")
+    return (
+      bytes.length >= 20 &&
+      bytes[0] === 0xff &&
+      bytes[1] === 0xd8 &&
+      bytes[2] === 0xff &&
+      bytes[bytes.length - 2] === 0xff &&
+      bytes[bytes.length - 1] === 0xd9
+    );
   if (mime === "image/png")
-    return bytes
-      .slice(0, 8)
-      .every((value, index) => value === [137, 80, 78, 71, 13, 10, 26, 10][index]);
+    return (
+      bytes.length >= 45 &&
+      [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value) &&
+      new TextDecoder().decode(bytes.slice(12, 16)) === "IHDR" &&
+      new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(16) > 0 &&
+      new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(20) > 0 &&
+      new TextDecoder().decode(bytes.slice(-8, -4)) === "IEND"
+    );
   return (
     mime === "image/webp" &&
+    bytes.length >= 20 &&
     new TextDecoder().decode(bytes.slice(0, 4)) === "RIFF" &&
-    new TextDecoder().decode(bytes.slice(8, 12)) === "WEBP"
+    new TextDecoder().decode(bytes.slice(8, 12)) === "WEBP" &&
+    ["VP8 ", "VP8L", "VP8X"].includes(new TextDecoder().decode(bytes.slice(12, 16))) &&
+    new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4, true) ===
+      bytes.length - 8
   );
+}
+const safePhotoId = (id: unknown): id is string =>
+  typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+async function removePhotoFiles(photos: unknown) {
+  if (!Array.isArray(photos)) return;
+  for (const photo of photos)
+    if (photo && safePhotoId(photo.id)) {
+      const extension = photoMimeExtensions[String(photo.mime)] ?? "jpg";
+      await unlink(resolve(uploadDirectory, `${photo.id}.${extension}`)).catch(() => undefined);
+    }
 }
 
 async function handlePhotoUpload(
   request: Request,
   database: Awaited<ReturnType<typeof readDatabase>>,
 ) {
-  const user = await currentUser(request);
-  if (!user) return json({ error: "Authentication required." }, 401);
-  const form = await request.formData();
+  await requirePermission(request, "photos.upload");
+  requireSameOrigin(request);
+  let form: FormData;
+  try {
+    form = await new Response(await limitedBytes(request, 6 * 1024 * 1024), {
+      headers: { "content-type": request.headers.get("content-type") ?? "" },
+    }).formData();
+  } catch (error) {
+    if (error instanceof RequestError) throw error;
+    throw new RequestError(400, "Invalid multipart upload.");
+  }
   const collection = photoCollection(String(form.get("entityType") ?? ""));
   const entityId = String(form.get("entityId") ?? "");
   const file = form.get("file");
@@ -244,6 +274,8 @@ async function handlePhotoUpload(
   const extension = photoMimeExtensions[file.type];
   if (!extension) return json({ error: "Only JPEG, PNG, and WebP images are supported." }, 415);
   if (file.size > maxUploadBytes) return json({ error: "Images must be 5 MB or smaller." }, 413);
+  if (String(form.get("alt") ?? "").length > 2000)
+    return json({ error: "Photo description is too long." }, 400);
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (!isValidImageBytes(file.type, bytes))
     return json({ error: "The uploaded file is not a valid image." }, 415);
@@ -261,7 +293,7 @@ async function handlePhotoUpload(
   };
   entity.photos = [...photos, photo];
   try {
-    await saveDatabase(database);
+    await saveAuthorizedDatabase(request, "photos.upload", database);
   } catch (error) {
     // A rejected SQLite transaction must not leave an unreferenced upload behind.
     await unlink(resolve(uploadDirectory, `${id}.${extension}`)).catch(() => undefined);
@@ -275,6 +307,13 @@ async function handlePhotoRequest(
   photoId: string,
   database: Awaited<ReturnType<typeof readDatabase>>,
 ) {
+  if (request.method !== "GET" && request.method !== "DELETE")
+    return json({ error: "Method not allowed." }, 405);
+  if (request.method === "DELETE") {
+    await requirePermission(request, "photos.delete");
+    requireSameOrigin(request);
+  }
+  if (!safePhotoId(photoId)) throw new RequestError(400, "Invalid photo ID.");
   for (const collection of collections) {
     const entity = database[collection].find(
       (item) => Array.isArray(item.photos) && item.photos.some((photo) => photo.id === photoId),
@@ -291,6 +330,7 @@ async function handlePhotoRequest(
           headers: {
             "content-type": String(photo.mime ?? "image/jpeg"),
             "cache-control": "public, max-age=31536000, immutable",
+            "x-content-type-options": "nosniff",
           },
         });
       } catch {
@@ -298,14 +338,10 @@ async function handlePhotoRequest(
       }
     }
     if (request.method === "DELETE") {
-      const user = await currentUser(request);
-      if (!user) return json({ error: "Authentication required." }, 401);
-      if (user.role !== "curator" && user.role !== "senior_curator")
-        return json({ error: "Curator access required." }, 403);
       entity.photos = (entity.photos as Record<string, unknown>[]).filter(
         (item) => item.id !== photoId,
       );
-      await saveDatabase(database);
+      await saveAuthorizedDatabase(request, "photos.delete", database);
       await unlink(path).catch(() => undefined);
       return json({ ok: true });
     }
@@ -317,35 +353,94 @@ export async function handleApi(request: Request): Promise<Response> {
   try {
     return await handleApiRequest(request);
   } catch (error) {
+    if (error instanceof RequestError)
+      return json({ error: error.message }, error.status, { "cache-control": "no-store" });
+    if (error instanceof URIError) return json({ error: "Invalid URL encoding." }, 400);
+    if (error instanceof AuthRateLimitError)
+      return json({ error: error.message }, 429, {
+        "retry-after": String(error.retryAfter),
+        "cache-control": "no-store",
+      });
+    if (error instanceof GoogleAuthError)
+      return json({ error: error.message, code: error.code }, error.status, {
+        "cache-control": "no-store",
+      });
+    if (error instanceof AdminError)
+      return json({ error: error.message }, error.status, { "cache-control": "no-store" });
+    if (error instanceof AccessError)
+      return json({ error: error.message }, error.status, { "cache-control": "no-store" });
     if (error instanceof StorageConflictError) return json({ error: error.message }, 409);
     const code = (error as { code?: string })?.code;
     if (code?.startsWith("SQLITE_CONSTRAINT")) {
       return json({ error: "Invalid or conflicting record references or required fields." }, 400);
     }
-    throw error;
+    console.error("Museum API request failed", {
+      type: error instanceof Error ? error.name : "Unknown",
+    });
+    return json({ error: "The server could not complete the request." }, 500, {
+      "cache-control": "no-store",
+    });
   }
 }
 
 async function handleApiRequest(request: Request): Promise<Response> {
+  getServerConfig();
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/api/")) return new Response(null, { status: 404 });
+  const fixedMethods: Record<string, string> = {
+    "/api/auth/register": "POST",
+    "/api/auth/login": "POST",
+    "/api/auth/logout": "POST",
+    "/api/auth/me": "GET",
+    "/api/auth/changes": "GET",
+    "/api/geocode": "GET",
+    "/api/photos": "POST",
+  };
+  const allowed = fixedMethods[url.pathname];
+  if (allowed && request.method !== allowed)
+    return json({ error: "Method not allowed." }, 405, { allow: allowed });
+
+  if (url.pathname === "/api/admin" || url.pathname.startsWith("/api/admin/"))
+    return handleAdmin(request);
+
+  if (url.pathname.startsWith("/api/auth/google/")) return handleGoogle(request);
+
+  if (url.pathname === "/api/auth/changes" && request.method === "GET") return authEvents(request);
 
   if (url.pathname === "/api/auth/register" && request.method === "POST") {
+    enforceAuthLimit("endpoint:register", 120);
+    requireSameOrigin(request);
     const data = await body(request);
-    const name = String(data.name ?? "").trim();
-    const email = String(data.email ?? "")
-      .trim()
-      .toLowerCase();
-    const password = String(data.password ?? "");
-    if (name.length < 2 || !/^\S+@\S+\.\S+$/.test(email) || password.length < 8)
+    if (
+      typeof data.name !== "string" ||
+      typeof data.email !== "string" ||
+      typeof data.password !== "string"
+    )
+      return json({ error: "Name, email and password must be strings." }, 400);
+    const name = data.name.trim();
+    const email = data.email.trim().toLowerCase();
+    const password = data.password;
+    if (
+      name.length < 2 ||
+      name.length > 200 ||
+      email.length > 254 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      password.length < 8 ||
+      password.length > 1024
+    )
       return json(
-        { error: "Enter a name, a valid email and a password of at least 8 characters." },
+        {
+          error:
+            "Enter a name of 2–200 characters, a valid email of up to 254 characters and a password of 8–1024 characters.",
+        },
         400,
       );
+    enforceAuthLimit(`register-account:${hashToken(email)}`, 5);
     const database = await readDatabase();
-    if (database.users.some((user) => user.email === email))
+    if (database.users.some((user) => user.email.toLowerCase() === email))
       return json({ error: "An account with this email already exists." }, 409);
-    const role = database.users.length === 0 ? ("senior_curator" as const) : ("curator" as const);
+    // The request can never grant roles, including on a fresh installation.
+    const role = "registered_user" as const;
     const user = {
       id: crypto.randomUUID(),
       name,
@@ -356,6 +451,11 @@ async function handleApiRequest(request: Request): Promise<Response> {
     };
     const token = createToken();
     database.users.push(user);
+    const previousToken = cookieValue(request);
+    if (previousToken)
+      database.sessions = database.sessions.filter(
+        (session) => session.tokenHash !== hashToken(previousToken),
+      );
     database.sessions.push({
       tokenHash: hashToken(token),
       userId: user.id,
@@ -368,16 +468,31 @@ async function handleApiRequest(request: Request): Promise<Response> {
   }
 
   if (url.pathname === "/api/auth/login" && request.method === "POST") {
+    enforceAuthLimit("endpoint:login", 120);
+    requireSameOrigin(request);
     const data = await body(request);
+    if (
+      typeof data.email !== "string" ||
+      typeof data.password !== "string" ||
+      data.email.length > 254 ||
+      data.password.length > 1024
+    )
+      return json({ error: "Enter a valid email and password." }, 400);
     const email = String(data.email ?? "")
       .trim()
       .toLowerCase();
+    enforceAuthLimit(`login-account:${hashToken(email)}`, 10);
     const database = await readDatabase();
     const user = database.users.find((item) => item.email === email);
     if (!user || !verifyPassword(String(data.password ?? ""), user.passwordHash))
       return json({ error: "Incorrect email or password." }, 401);
     const token = createToken();
-    database.sessions = database.sessions.filter((item) => Date.parse(item.expiresAt) > Date.now());
+    const previousToken = cookieValue(request);
+    database.sessions = database.sessions.filter(
+      (item) =>
+        Date.parse(item.expiresAt) > Date.now() &&
+        (!previousToken || item.tokenHash !== hashToken(previousToken)),
+    );
     database.sessions.push({
       tokenHash: hashToken(token),
       userId: user.id,
@@ -392,6 +507,7 @@ async function handleApiRequest(request: Request): Promise<Response> {
   }
 
   if (url.pathname === "/api/auth/logout" && request.method === "POST") {
+    requireSameOrigin(request);
     const token = cookieValue(request);
     if (token) {
       const database = await readDatabase();
@@ -403,7 +519,9 @@ async function handleApiRequest(request: Request): Promise<Response> {
 
   if (url.pathname === "/api/auth/me" && request.method === "GET") {
     const user = await currentUser(request);
-    return user ? json({ user }) : json({ error: "Authentication required." }, 401);
+    return user
+      ? json({ user }, 200, { "cache-control": "no-store" })
+      : json({ error: "Authentication required." }, 401, { "cache-control": "no-store" });
   }
 
   if (url.pathname === "/api/geocode" && request.method === "GET") {
@@ -435,11 +553,21 @@ async function handleApiRequest(request: Request): Promise<Response> {
     return json(database[collection][index]);
   }
 
-  const user = await currentUser(request);
-  if (!user) return json({ error: "Authentication required." }, 401);
+  const permission =
+    request.method === "POST" && !id
+      ? "catalogue.create"
+      : request.method === "PUT" && id
+        ? "catalogue.update"
+        : request.method === "DELETE" && id
+          ? "catalogue.delete"
+          : null;
+  if (!permission) return json({ error: "Method not allowed." }, 405);
+  await requirePermission(request, permission);
+  requireSameOrigin(request);
 
   if (request.method === "POST" && !id) {
     const item = await body(request);
+    validateCatalogue(collection, item);
     if (collection === "museums") {
       await applyMuseumCoordinates(item);
     }
@@ -450,6 +578,7 @@ async function handleApiRequest(request: Request): Promise<Response> {
       try {
         await applyEventCoordinates(item, database);
       } catch (error) {
+        if (error instanceof AuthRateLimitError) throw error;
         return json({ error: (error as Error).message }, 400);
       }
     }
@@ -458,13 +587,14 @@ async function handleApiRequest(request: Request): Promise<Response> {
     item.updatedAt ??= new Date().toISOString();
     item.id = crypto.randomUUID();
     database[collection].push(item);
-    await saveDatabase(database);
+    await saveAuthorizedDatabase(request, permission, database);
     return json(item, 201);
   }
   const index = database[collection].findIndex((item) => item.id === id);
   if (index < 0) return json({ error: "Item not found." }, 404);
   if (request.method === "PUT" && id) {
     const item: Record<string, unknown> = { ...(await body(request)), id };
+    validateCatalogue(collection, item);
     if (collection === "museums") {
       await applyMuseumCoordinates(item);
     }
@@ -475,6 +605,7 @@ async function handleApiRequest(request: Request): Promise<Response> {
       try {
         await applyEventCoordinates(item, database);
       } catch (error) {
+        if (error instanceof AuthRateLimitError) throw error;
         return json({ error: (error as Error).message }, 400);
       }
     }
@@ -483,14 +614,14 @@ async function handleApiRequest(request: Request): Promise<Response> {
       : (database[collection][index].photos ?? []);
     item.updatedAt = new Date().toISOString();
     database[collection][index] = item;
-    await saveDatabase(database);
+    await saveAuthorizedDatabase(request, permission, database);
     return json(item);
   }
   if (request.method === "DELETE" && id) {
-    if (user.role !== "senior_curator")
-      return json({ error: "Only a senior curator can delete catalogue items." }, 403);
+    const deletedPhotos = database[collection][index].photos;
     database[collection].splice(index, 1);
-    await saveDatabase(database);
+    await saveAuthorizedDatabase(request, permission, database);
+    await removePhotoFiles(deletedPhotos);
     return json({ ok: true });
   }
   return json({ error: "Method not allowed." }, 405);

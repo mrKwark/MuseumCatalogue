@@ -1,5 +1,6 @@
+import { hasPermission } from "../lib/permissions";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Exhibition } from "../models/Exhibition";
 import { MuseumStorageService } from "../services/MuseumStorageService";
 import { PhotoGallery, PhotoManager } from "../components/PhotoGallery";
@@ -13,11 +14,12 @@ export const Route = createFileRoute("/exhibitions/$exhibitionId")({
 function ExhibitionDetailsPage() {
   const { exhibitionId } = Route.useParams();
   const user = useAuth();
-  const canManage = user.role === "curator" || user.role === "senior_curator";
+  const canManage = hasPermission(user.role, "catalogue.update");
   const [item, setItem] = useState<Exhibition | null>(null);
   const [museum, setMuseum] = useState<Museum | null>(null);
   const [error, setError] = useState("");
-  async function load() {
+  const load = useCallback(async () => {
+    setError("");
     try {
       const [exhibitions, museums] = await Promise.all([
         MuseumStorageService.getExhibitions(),
@@ -33,10 +35,10 @@ function ExhibitionDetailsPage() {
     } catch (reason) {
       setError((reason as Error).message);
     }
-  }
+  }, [exhibitionId]);
   useEffect(() => {
     void load();
-  }, [exhibitionId]);
+  }, [load]);
   if (error) return <p className="text-destructive">{error}</p>;
   if (!item)
     return (

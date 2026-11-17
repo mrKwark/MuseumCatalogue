@@ -1,3 +1,5 @@
+import { safeImageUrl, safeWebUrl } from "../lib/safe-urls";
+import { hasPermission } from "../lib/permissions";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { MuseumStorageService } from "../services/MuseumStorageService";
@@ -17,7 +19,7 @@ export const Route = createFileRoute("/museums/$museumId")({
 function MuseumDetailsPage() {
   const { museumId } = Route.useParams();
   const user = useAuth();
-  const canManage = user.role === "curator" || user.role === "senior_curator";
+  const canManage = hasPermission(user.role, "catalogue.update");
   const [museum, setMuseum] = useState<Museum | null>(null);
   const [artworks, setArtworks] = useState<Artwork[]>([]);
   const [exhibitions, setExhibitions] = useState<Exhibition[]>([]);
@@ -67,7 +69,7 @@ function MuseumDetailsPage() {
 
       {museum.image && (
         <img
-          src={museum.image}
+          src={safeImageUrl(museum.image)}
           alt={museum.name}
           className="h-64 w-full rounded-lg object-cover border border-border"
         />
@@ -123,7 +125,7 @@ function MuseumDetailsPage() {
           <div className="md:col-span-2">
             <p className="text-sm text-muted-foreground">Website</p>
             <a
-              href={museum.website}
+              href={safeWebUrl(museum.website)}
               target="_blank"
               rel="noreferrer"
               className="font-medium text-primary underline"

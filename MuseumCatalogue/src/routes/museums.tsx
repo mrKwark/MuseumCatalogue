@@ -1,3 +1,5 @@
+import { safeImageUrl, safeWebUrl } from "../lib/safe-urls";
+import { hasPermission } from "../lib/permissions";
 import { createFileRoute, Outlet, useLocation } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { Museum } from "../models/Museum";
@@ -38,7 +40,7 @@ const empty: FormState = {
 function MuseumsPage() {
   const user = useAuth();
   const location = useLocation();
-  const canManage = user.role === "curator" || user.role === "senior_curator";
+  const canManage = hasPermission(user.role, "catalogue.update");
   const [items, setItems] = useState<Museum[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
@@ -164,7 +166,7 @@ function MuseumsPage() {
   }
 
   async function remove(id: string) {
-    if (user.role !== "senior_curator") {
+    if (!hasPermission(user.role, "catalogue.delete")) {
       setErrors(["Only a senior curator can delete museums."]);
       return;
     }
@@ -315,7 +317,7 @@ function MuseumsPage() {
               />
               {museum.image && (
                 <img
-                  src={museum.image}
+                  src={safeImageUrl(museum.image)}
                   alt={museum.name}
                   className="h-40 w-full rounded-md object-cover"
                 />
@@ -349,7 +351,7 @@ function MuseumsPage() {
                 )}
                 {museum.website && (
                   <a
-                    href={museum.website}
+                    href={safeWebUrl(museum.website)}
                     target="_blank"
                     rel="noreferrer"
                     className="relative z-20 text-primary underline inline-block"
@@ -368,7 +370,7 @@ function MuseumsPage() {
                     Edit
                   </button>
                 )}
-                {user.role === "senior_curator" && (
+                {hasPermission(user.role, "catalogue.delete") && (
                   <button
                     onClick={() => remove(museum.id)}
                     className="px-3 py-1 rounded bg-destructive text-destructive-foreground text-xs"

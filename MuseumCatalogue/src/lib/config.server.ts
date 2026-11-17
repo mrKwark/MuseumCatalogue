@@ -16,11 +16,16 @@ import process from "node:process";
 //     and server (analytics IDs, public URLs). Define in .env with the
 //     VITE_ prefix. Never put secrets here — they ship to the browser.
 
+let envLoaded = false;
 export function getServerConfig() {
-  return {
-    nodeEnv: process.env.NODE_ENV,
-    // Add server-only values here, e.g.:
-    //   databaseUrl: process.env.DATABASE_URL,
-    //   stripeSecretKey: process.env.STRIPE_SECRET_KEY,
-  };
+  if (!envLoaded) {
+    try {
+      process.loadEnvFile?.();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+        throw new Error("Could not load server environment configuration.");
+    }
+    envLoaded = true;
+  }
+  return { nodeEnv: process.env.NODE_ENV, appOrigin: process.env.MUSEUM_APP_ORIGIN };
 }

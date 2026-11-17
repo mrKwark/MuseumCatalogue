@@ -1,3 +1,4 @@
+import { safeImageUrl } from "../lib/safe-urls";
 export type Photo = {
   id: string;
   url: string;
@@ -13,7 +14,7 @@ export function photosFromJSON(value: unknown): Photo[] {
   return value.slice(0, MAX_PHOTOS).flatMap((item) => {
     if (!item || typeof item !== "object") return [];
     const photo = item as Record<string, unknown>;
-    const url = String(photo.url ?? "").trim();
+    const url = safeImageUrl(photo.url);
     if (!url) return [];
     return [
       {

@@ -1,3 +1,4 @@
+import { hasPermission } from "../lib/permissions";
 import { createFileRoute, Link, Outlet, useLocation } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -50,7 +51,7 @@ const empty: FormState = {
 function EventsPage() {
   const location = useLocation();
   const user = useAuth();
-  const canManage = user.role === "curator" || user.role === "senior_curator";
+  const canManage = hasPermission(user.role, "catalogue.update");
   const [items, setItems] = useState<Event[]>([]);
   const [museums, setMuseums] = useState<{ id: string; name: string }[]>([]);
   const [form, setForm] = useState<FormState>(empty);
@@ -158,7 +159,7 @@ function EventsPage() {
     }
   }
   async function remove(id: string) {
-    if (user.role !== "senior_curator") {
+    if (!hasPermission(user.role, "catalogue.delete")) {
       setErrors(["Only a senior curator can delete events."]);
       return;
     }
@@ -396,7 +397,7 @@ function EventsPage() {
                         Edit
                       </button>
                     )}
-                    {user.role === "senior_curator" && (
+                    {hasPermission(user.role, "catalogue.delete") && (
                       <button
                         onClick={() => void remove(item.id)}
                         className="rounded bg-destructive px-3 py-1 text-xs text-destructive-foreground"

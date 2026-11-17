@@ -41,3 +41,18 @@ data/uploads/
 *.sln
 *.sw?
 .vs/
+
+# SQLite variants and downloaded private credentials
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3-journal
+*.sqlite3-shm
+*.sqlite3-wal
+client_secret*.json
+oauth-credentials*.json
+service-account*.json
+*.pem
+*.key

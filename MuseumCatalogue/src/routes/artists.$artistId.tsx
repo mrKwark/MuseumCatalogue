@@ -1,5 +1,6 @@
+import { hasPermission } from "../lib/permissions";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Artist } from "../models/Artist";
 import { MuseumStorageService } from "../services/MuseumStorageService";
 import { PhotoGallery, PhotoManager } from "../components/PhotoGallery";
@@ -12,10 +13,11 @@ export const Route = createFileRoute("/artists/$artistId")({
 function ArtistDetailsPage() {
   const { artistId } = Route.useParams();
   const user = useAuth();
-  const canManage = user.role === "curator" || user.role === "senior_curator";
+  const canManage = hasPermission(user.role, "catalogue.update");
   const [item, setItem] = useState<Artist | null>(null);
   const [error, setError] = useState("");
-  async function load() {
+  const load = useCallback(async () => {
+    setError("");
     try {
       setItem(
         (await MuseumStorageService.getArtists()).find((artist) => artist.id === artistId) ?? null,
@@ -23,10 +25,10 @@ function ArtistDetailsPage() {
     } catch (reason) {
       setError((reason as Error).message);
     }
-  }
+  }, [artistId]);
   useEffect(() => {
     void load();
-  }, [artistId]);
+  }, [load]);
   if (error) return <p className="text-destructive">{error}</p>;
   if (!item)
     return <p className="text-muted-foreground">Loading artist details or artist not found.</p>;
